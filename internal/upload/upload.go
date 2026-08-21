@@ -743,29 +743,35 @@ func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bo
 		// ============================================
 		// ШАГ 1: Масштабируем видео в MP4
 		// ============================================
-		tmpMP4 := filepath.Join(dir, fmt.Sprintf("temp_%s_%s.mp4", q.ID, uuid.New().String()[:8]))
+		tmpMP4, err := filepath.Abs(
+			filepath.Join(
+				dir,
+				fmt.Sprintf("temp_%s_%s.mp4", q.ID, uuid.New().String()[:8]),
+			),
+		)
+		if err != nil {
+			return err
+		}
 
+		// ШАГ 1: Масштабируем видео в MP4 (только CPU)
 		scaleArgs := []string{
 			"-y",
 			"-i", input,
 			"-vf", fmt.Sprintf("scale=-2:%d", q.Height),
-			"-pix_fmt", "yuv420p",
 			"-map", "0:v:0",
-			"-map", "0:a:0",
-		}
-
-		scaleArgs = append(scaleArgs, profile...)
-
-		scaleArgs = append(scaleArgs,
+			"-map", "0:a:0?",
+			"-c:v", "libx264",
+			"-preset", "veryfast",
+			"-crf", "23",
 			"-c:a", "aac",
 			"-b:a", "256k",
 			"-ar", "44100",
 			"-ac", "2",
 			tmpMP4,
-		)
+		}
 
 		log.Println("SCALE ARGS:", strings.Join(scaleArgs, " "))
-		if err := runFFmpeg(scaleArgs); err != nil {
+		if err := runFFmpeg(scaleArgs, ""); err != nil {
 			log.Println("Scale failed, trying CPU fallback:", q.ID)
 
 			// Fallback на CPU для масштабирования
@@ -773,9 +779,8 @@ func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bo
 				"-y",
 				"-i", input,
 				"-vf", fmt.Sprintf("scale=-2:%d", q.Height),
-				"-pix_fmt", "yuv420p",
 				"-map", "0:v:0",
-				"-map", "0:a:0",
+				"-map", "0:a:0?",
 			}
 
 			cpuScaleArgs = append(cpuScaleArgs, ffmpegVideoArgs["cpu"]...)
@@ -788,7 +793,7 @@ func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bo
 				tmpMP4,
 			)
 
-			if err := runFFmpeg(cpuScaleArgs); err != nil {
+			if err := runFFmpeg(cpuScaleArgs, ""); err != nil {
 				storage.SetVideoError(id)
 				return fmt.Errorf("scale failed for quality %s: %w", q.ID, err)
 			}
@@ -801,26 +806,22 @@ func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bo
 			"-y",
 			"-i", tmpMP4,
 			"-map", "0:v:0",
-			"-map", "0:a:0",
-			"-c:v", "libx264", // ✅ CPU, а не NVENC
-			"-preset", "veryfast",
-			"-crf", "23",
-			"-pix_fmt", "yuv420p",
-			"-c:a", "aac",
-			"-b:a", "256k",
-			"-ar", "44100",
-			"-ac", "2",
+			"-map", "0:a:0?",
+		}
+		hlsArgs = append(hlsArgs, profile...) // ✅ NVENC + все параметры
+		hlsArgs = append(hlsArgs,
+			"-c:a", "copy",
 			"-movflags", "+empty_moov+default_base_moof+frag_keyframe",
 			"-hls_time", "4",
 			"-hls_playlist_type", "vod",
 			"-hls_segment_type", "fmp4",
 			"-hls_fmp4_init_filename", "init.mp4",
-			"-hls_segment_filename", filepath.Join(outDir, "seg%03d.m4s"),
-			filepath.Join(outDir, "index.m3u8"),
-		}
+			"-hls_segment_filename", "seg%03d.m4s",
+			"index.m3u8",
+		)
 
 		log.Println("HLS ARGS:", strings.Join(hlsArgs, " "))
-		if err := runFFmpeg(hlsArgs); err != nil {
+		if err := runFFmpeg(hlsArgs, outDir); err != nil {
 			log.Println("HLS conversion failed, trying CPU fallback:", q.ID)
 
 			// Fallback на CPU для HLS
@@ -828,25 +829,28 @@ func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bo
 				"-y",
 				"-i", tmpMP4,
 				"-map", "0:v:0",
-				"-map", "0:a:0",
+				"-map", "0:a:0?",
+
 				"-c:v", "libx264",
 				"-preset", "veryfast",
 				"-crf", "23",
 				"-pix_fmt", "yuv420p",
-				"-c:a", "aac",
-				"-b:a", "256k",
-				"-ar", "44100",
-				"-ac", "2",
+
+				"-c:a", "copy",
+
 				"-movflags", "+empty_moov+default_base_moof+frag_keyframe",
+
 				"-hls_time", "4",
 				"-hls_playlist_type", "vod",
 				"-hls_segment_type", "fmp4",
+
 				"-hls_fmp4_init_filename", "init.mp4",
-				"-hls_segment_filename", filepath.Join(outDir, "seg%03d.m4s"),
-				filepath.Join(outDir, "index.m3u8"),
+				"-hls_segment_filename", "seg%03d.m4s",
+
+				"index.m3u8",
 			}
 
-			if err := runFFmpeg(cpuHlsArgs); err != nil {
+			if err := runFFmpeg(cpuHlsArgs, outDir); err != nil {
 				storage.SetVideoError(id)
 				return fmt.Errorf("HLS conversion failed for quality %s: %w", q.ID, err)
 			}
@@ -948,15 +952,41 @@ func getDefaultCover() string {
 	return filepath.Join(STATICPATH, "def.jpg")
 }
 
-func runFFmpeg(args []string) error {
+func runFFmpeg(args []string, dir string) error {
 	cmd := exec.Command(FFMPATH, args...)
+
+	if dir != "" {
+		cmd.Dir = dir
+	}
+
 	out, err := cmd.CombinedOutput()
 
 	if err != nil {
 		log.Println("FFMPEG FAILED")
+		log.Println("DIR:", dir)
 		log.Println("ARGS:", args)
 		log.Println("OUTPUT:", string(out))
 		return fmt.Errorf("ffmpeg error: %w", err)
+	}
+
+	// Проверяем выходной файл
+	if len(args) > 0 {
+		lastArg := args[len(args)-1]
+
+		if !strings.HasPrefix(lastArg, "-") {
+			outputPath := lastArg
+
+			if dir != "" && !filepath.IsAbs(outputPath) {
+				outputPath = filepath.Join(dir, outputPath)
+			}
+
+			if _, err := os.Stat(outputPath); err != nil {
+				log.Println("FFMPEG FAILED: output file not created")
+				log.Println("EXPECTED OUTPUT:", outputPath)
+				log.Println("OUTPUT:", string(out))
+				return fmt.Errorf("output file not created: %s", outputPath)
+			}
+		}
 	}
 
 	return nil
