@@ -20,7 +20,8 @@ var VIDEOPATH = config.CFG.VideosPath
 func init() {
 	mime.AddExtensionType(".m3u8", "application/vnd.apple.mpegurl")
 	mime.AddExtensionType(".ts", "video/mp2t")
-	mime.AddExtensionType(".m4s", "video/mp4")
+	mime.AddExtensionType(".m4s", "video/iso.segment")
+	mime.AddExtensionType(".mp4", "video/mp4")
 }
 
 type VideoResponse struct {
@@ -221,98 +222,329 @@ func DeleteVideoHandler(storage *sqlite.Storage) http.HandlerFunc {
 }
 
 func Stream(w http.ResponseWriter, r *http.Request) {
-	// Разрешаем только GET и HEAD (стриминг + preload)
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+
+	// ============================================
+	// 1. Разрешаем только GET и HEAD
+	// ============================================
+
+	if r.Method != http.MethodGet &&
+		r.Method != http.MethodHead {
+
+		w.Header().Set(
+			"Allow",
+			"GET, HEAD",
+		)
+
+		http.Error(
+			w,
+			"method not allowed",
+			http.StatusMethodNotAllowed,
+		)
+
 		return
 	}
 
 	const prefix = "/api/stream/"
 
-	// Проверяем корректность маршрута
-	if !strings.HasPrefix(r.URL.Path, prefix) {
-		http.NotFound(w, r)
+	// ============================================
+	// 2. Проверяем маршрут
+	// ============================================
+
+	if !strings.HasPrefix(
+		r.URL.Path,
+		prefix,
+	) {
+		http.NotFound(
+			w,
+			r,
+		)
 		return
 	}
 
-	// Получаем относительный путь
-	rel := strings.TrimPrefix(r.URL.Path, prefix)
+	// ============================================
+	// 3. Получаем относительный URL path
+	// ============================================
 
-	// Запрещаем пустой путь (иначе уходит в директорию)
+	rel := strings.TrimPrefix(
+		r.URL.Path,
+		prefix,
+	)
+
 	if rel == "" {
-		http.NotFound(w, r)
+		http.NotFound(
+			w,
+			r,
+		)
 		return
 	}
 
-	// Нормализуем URL-путь (важно: path, не filepath)
+	// ============================================
+	// 4. Нормализуем URL path
+	//
+	// Используем path, а не filepath,
+	// потому что URL всегда использует "/".
+	// ============================================
+
 	rel = path.Clean(rel)
 
-	// Защита от "out of scope"
-	if rel == "." || rel == "/" {
-		http.NotFound(w, r)
+	if rel == "." ||
+		rel == "/" ||
+		rel == "" {
+
+		http.NotFound(
+			w,
+			r,
+		)
 		return
 	}
 
-	// Запрещаем абсолютные пути
-	if strings.HasPrefix(rel, "/") {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	// ============================================
+	// 5. Абсолютный путь запрещён
+	// ============================================
+
+	if strings.HasPrefix(
+		rel,
+		"/",
+	) {
+		http.Error(
+			w,
+			"forbidden",
+			http.StatusForbidden,
+		)
 		return
 	}
 
-	base := filepath.Clean(VIDEOPATH)
-	full := filepath.Join(base, filepath.FromSlash(rel))
+	// ============================================
+	// 6. Базовая директория
+	// ============================================
 
-	// Жёсткая проверка: нельзя выйти за VIDEOPATH
-	relCheck, err := filepath.Rel(base, full)
-	if err != nil || strings.HasPrefix(relCheck, "..") {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
+	base, err := filepath.Abs(
+		VIDEOPATH,
+	)
 
-	// Проверка существования файла
-	info, err := os.Stat(full)
 	if err != nil {
-		http.NotFound(w, r)
+		log.Println(
+			"cannot resolve VIDEOPATH:",
+			err,
+		)
+
+		http.Error(
+			w,
+			"internal server error",
+			http.StatusInternalServerError,
+		)
+
 		return
 	}
 
-	// Запрещаем директории
+	base = filepath.Clean(base)
+
+	// ============================================
+	// 7. Преобразуем URL path в filesystem path
+	// ============================================
+
+	full := filepath.Join(
+		base,
+		filepath.FromSlash(rel),
+	)
+
+	full = filepath.Clean(full)
+
+	// ============================================
+	// 8. Защита от path traversal
+	//
+	// full обязательно должен находиться
+	// внутри VIDEOPATH.
+	// ============================================
+
+	relCheck, err := filepath.Rel(
+		base,
+		full,
+	)
+
+	if err != nil {
+		http.Error(
+			w,
+			"forbidden",
+			http.StatusForbidden,
+		)
+		return
+	}
+
+	if relCheck == ".." ||
+		strings.HasPrefix(
+			relCheck,
+			".."+string(os.PathSeparator),
+		) {
+
+		http.Error(
+			w,
+			"forbidden",
+			http.StatusForbidden,
+		)
+		return
+	}
+
+	// ============================================
+	// 9. Проверяем файл
+	// ============================================
+
+	info, err := os.Stat(full)
+
+	if err != nil {
+
+		if os.IsNotExist(err) {
+			http.NotFound(
+				w,
+				r,
+			)
+			return
+		}
+
+		log.Println(
+			"stat error:",
+			err,
+		)
+
+		http.Error(
+			w,
+			"internal server error",
+			http.StatusInternalServerError,
+		)
+
+		return
+	}
+
+	// ============================================
+	// 10. Директории запрещены
+	// ============================================
+
 	if info.IsDir() {
-		http.NotFound(w, r)
+		http.NotFound(
+			w,
+			r,
+		)
 		return
 	}
 
-	// Разрешённые форматы (HLS + видео + превью)
-	ext := strings.ToLower(filepath.Ext(info.Name()))
+	// ============================================
+	// 11. Разрешённые расширения
+	// ============================================
+
+	ext := strings.ToLower(
+		filepath.Ext(info.Name()),
+	)
+
 	switch ext {
-	case ".mp4", ".webm", ".mov", ".mkv", ".mp3",
-		".m3u8", ".ts", ".m4s",
-		".jpg", ".jpeg", ".png", ".webp":
+
+	case ".m3u8",
+		".m4s",
+		".mp4",
+		".webm",
+		".mov",
+		".mkv",
+		".mp3",
+		".ts",
+		".jpg",
+		".jpeg",
+		".png",
+		".webp":
+
+		// разрешено
+
 	default:
-		http.Error(w, "unsupported file type", http.StatusForbidden)
+
+		http.Error(
+			w,
+			"unsupported file type",
+			http.StatusForbidden,
+		)
+
 		return
 	}
 
-	// MIME-типы для HLS (важно для плееров)
+	// ============================================
+	// 12. MIME type
+	// ============================================
+
 	switch ext {
+
 	case ".m3u8":
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	case ".m4s":
+		w.Header().Set("Content-Type", "video/iso.segment")
+	case ".mp4":
+		w.Header().Set("Content-Type", "video/mp4")
+	case ".webm":
+		w.Header().Set("Content-Type", "video/webm")
+	case ".mov":
+		w.Header().Set("Content-Type", "video/quicktime")
+	case ".mkv":
+		w.Header().Set("Content-Type", "video/x-matroska")
+	case ".mp3":
+		w.Header().Set("Content-Type", "audio/mpeg")
 	case ".ts":
 		w.Header().Set("Content-Type", "video/mp2t")
-	case ".m4s":
-		w.Header().Set("Content-Type", "video/mp4")
+	case ".jpg", ".jpeg":
+		w.Header().Set("Content-Type", "image/jpeg")
+	case ".png":
+		w.Header().Set("Content-Type", "image/png")
+	case ".webp":
+		w.Header().Set("Content-Type", "image/webp")
 	}
 
-	// Поддержка range-запросов (перемотка видео)
+	// ============================================
+	// 13. Range requests
+	// ============================================
+
 	w.Header().Set("Accept-Ranges", "bytes")
 
-	// Безопасная отдача файла с поддержкой range
+	// ============================================
+	// 14. Cache
+	//
+	// Для сегментов и init.mp4 можно использовать
+	// длительный cache, так как после генерации
+	// они уже не меняются.
+	//
+	// Но playlist лучше не кешировать надолго.
+	// ============================================
+
+	if ext == ".m3u8" {
+		w.Header().Set("Cache-Control", "no-cache")
+
+	} else {
+
+		w.Header().Set(
+			"Cache-Control",
+			"public, max-age=31536000, immutable",
+		)
+	}
+
+	// ============================================
+	// 15. Открываем файл
+	// ============================================
+
 	f, err := os.Open(full)
+
 	if err != nil {
-		http.NotFound(w, r)
+
+		if os.IsNotExist(err) {
+			http.NotFound(w, r)
+			return
+		}
+
+		log.Println("open stream file error:", err)
+
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+
 		return
 	}
+
 	defer f.Close()
+
+	// ============================================
+	// 16. Отдаём файл
+	// ============================================
 
 	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
