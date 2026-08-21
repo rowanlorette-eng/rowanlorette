@@ -856,59 +856,7 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 	}
 
 	// ============================================
-	// 7. Создаём AAC ОДИН РАЗ
-	// ============================================
-
-	audioPath := filepath.Join(
-		dir,
-		"audio.m4a",
-	)
-
-	audioPath, err = filepath.Abs(audioPath)
-	if err != nil {
-		return err
-	}
-
-	audioArgs := []string{
-		"-y",
-
-		"-i", input,
-
-		"-vn",
-
-		"-map", "0:a:0",
-
-		"-c:a", "aac",
-		"-b:a", "256k",
-		"-ar", "44100",
-		"-ac", "2",
-
-		audioPath,
-	}
-
-	log.Println(
-		"AUDIO ARGS:",
-		strings.Join(
-			audioArgs,
-			" ",
-		),
-	)
-
-	if err := runFFmpeg(
-		audioArgs,
-		"",
-	); err != nil {
-
-		storage.SetVideoError(id)
-
-		return fmt.Errorf(
-			"audio encoding failed: %w",
-			err,
-		)
-	}
-
-	// ============================================
-	// 8. Создаём ОДИН AUDIO HLS
+	// 7. INPUT → AUDIO HLS НАПРЯМУЮ
 	// ============================================
 
 	audioDir := filepath.Join(
@@ -916,30 +864,41 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 		"audio",
 	)
 
-	if err := os.MkdirAll(
-		audioDir,
-		0755,
-	); err != nil {
+	if err := os.MkdirAll(audioDir, 0755); err != nil {
 
 		storage.SetVideoError(id)
 
-		return fmt.Errorf(
-			"cannot create audio directory: %w",
-			err,
-		)
+		return fmt.Errorf("cannot create audio directory: %w", err)
 	}
 
 	audioHLSArgs := []string{
 		"-y",
 
-		"-i", audioPath,
+		// =========================================
+		// INPUT
+		// =========================================
+
+		"-i", input,
+
+		// =========================================
+		// Только первый audio stream
+		// =========================================
 
 		"-map", "0:a:0",
 
-		// AAC уже был закодирован.
-		"-c:a", "copy",
+		// =========================================
+		// AAC
+		// =========================================
 
-		// Единая длина сегментов.
+		"-c:a", "aac",
+		"-b:a", "256k",
+		"-ar", "44100",
+		"-ac", "2",
+
+		// =========================================
+		// HLS
+		// =========================================
+
 		"-hls_time", "4",
 
 		"-hls_playlist_type", "vod",
@@ -955,38 +914,17 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 		"index.m3u8",
 	}
 
-	log.Println(
-		"AUDIO HLS ARGS:",
-		strings.Join(
-			audioHLSArgs,
-			" ",
-		),
-	)
+	log.Println("AUDIO HLS ARGS:", strings.Join(audioHLSArgs, " "))
 
-	if err := runFFmpeg(
-		audioHLSArgs,
-		audioDir,
-	); err != nil {
+	if err := runFFmpeg(audioHLSArgs, audioDir); err != nil {
 
 		storage.SetVideoError(id)
 
-		return fmt.Errorf(
-			"audio HLS failed: %w",
-			err,
-		)
-	}
-
-	// Больше не нужен.
-	if err := os.Remove(audioPath); err != nil {
-		log.Println(
-			"cannot remove temporary audio.m4a:",
-			err,
-		)
+		return fmt.Errorf("audio HLS failed: %w", err)
 	}
 
 	// ============================================
 	// 9. VIDEO QUALITY → HLS
-	//
 	// БЕЗ temp MP4
 	// ============================================
 
