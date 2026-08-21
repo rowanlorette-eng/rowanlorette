@@ -20,6 +20,7 @@ var VIDEOPATH = config.CFG.VideosPath
 func init() {
 	mime.AddExtensionType(".m3u8", "application/vnd.apple.mpegurl")
 	mime.AddExtensionType(".ts", "video/mp2t")
+	mime.AddExtensionType(".m4s", "video/mp4")
 }
 
 type VideoResponse struct {
@@ -285,7 +286,7 @@ func Stream(w http.ResponseWriter, r *http.Request) {
 	ext := strings.ToLower(filepath.Ext(info.Name()))
 	switch ext {
 	case ".mp4", ".webm", ".mov", ".mkv", ".mp3",
-		".m3u8", ".ts",
+		".m3u8", ".ts", ".m4s",
 		".jpg", ".jpeg", ".png", ".webp":
 	default:
 		http.Error(w, "unsupported file type", http.StatusForbidden)
@@ -298,6 +299,8 @@ func Stream(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	case ".ts":
 		w.Header().Set("Content-Type", "video/mp2t")
+	case ".m4s":
+		w.Header().Set("Content-Type", "video/mp4")
 	}
 
 	// Поддержка range-запросов (перемотка видео)

@@ -28,6 +28,7 @@ var FFMPATH = config.CFG.FFmpegPATH
 func init() {
 	mime.AddExtensionType(".m3u8", "application/vnd.apple.mpegurl")
 	mime.AddExtensionType(".ts", "video/mp2t")
+	mime.AddExtensionType(".m4s", "video/mp4")
 }
 
 type Quality struct {
@@ -82,6 +83,7 @@ var ffmpegVideoArgs = map[string][]string{
 		"-crf", "18",
 		"-maxrate", "20M",
 		"-bufsize", "40M",
+		"-pix_fmt", "yuv420p", // ✅ ДОБАВИТЬ СЮДА
 	},
 
 	// === Intel iGPU (QSV) ===
@@ -99,6 +101,7 @@ var ffmpegVideoArgs = map[string][]string{
 		"-b:v", "0",
 		"-maxrate", "25M",
 		"-bufsize", "50M",
+		"-pix_fmt", "yuv420p", // ✅ ДОБАВИТЬ СЮДА
 	},
 
 	// === NVIDIA H.265 / HEVC кодирование через NVENC ===
@@ -737,52 +740,120 @@ func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bo
 			return err
 		}
 
-		args := []string{
+		// ============================================
+		// ШАГ 1: Масштабируем видео в MP4
+		// ============================================
+		tmpMP4 := filepath.Join(dir, fmt.Sprintf("temp_%s_%s.mp4", q.ID, uuid.New().String()[:8]))
+
+		scaleArgs := []string{
 			"-y",
 			"-i", input,
 			"-vf", fmt.Sprintf("scale=-2:%d", q.Height),
+			"-pix_fmt", "yuv420p",
+			"-map", "0:v:0",
+			"-map", "0:a:0",
 		}
 
-		args = append(args, profile...)
+		scaleArgs = append(scaleArgs, profile...)
 
-		args = append(args,
-			"-c:a", "aac", // АУДИО перекодируем в AAC
-			"-b:a", "256k", // Битрейт аудио
-			"-ar", "44100", // Частота
-			"-ac", "2", // Стерео
-			"-hls_time", "4",
-			"-hls_playlist_type", "vod",
-			"-hls_segment_filename", filepath.Join(outDir, "seg%03d.ts"),
-			filepath.Join(outDir, "index.m3u8"),
+		scaleArgs = append(scaleArgs,
+			"-c:a", "aac",
+			"-b:a", "256k",
+			"-ar", "44100",
+			"-ac", "2",
+			tmpMP4,
 		)
 
-		if err := runFFmpeg(args); err != nil {
-			log.Println("GPU failed → fallback CPU:", q.ID)
+		log.Println("SCALE ARGS:", strings.Join(scaleArgs, " "))
+		if err := runFFmpeg(scaleArgs); err != nil {
+			log.Println("Scale failed, trying CPU fallback:", q.ID)
 
-			fallback := []string{
+			// Fallback на CPU для масштабирования
+			cpuScaleArgs := []string{
 				"-y",
 				"-i", input,
 				"-vf", fmt.Sprintf("scale=-2:%d", q.Height),
+				"-pix_fmt", "yuv420p",
+				"-map", "0:v:0",
+				"-map", "0:a:0",
 			}
 
-			fallback = append(fallback, ffmpegVideoArgs["cpu"]...)
-			fallback = append(fallback,
+			cpuScaleArgs = append(cpuScaleArgs, ffmpegVideoArgs["cpu"]...)
+
+			cpuScaleArgs = append(cpuScaleArgs,
 				"-c:a", "aac",
 				"-b:a", "256k",
 				"-ar", "44100",
 				"-ac", "2",
-				"-pix_fmt", "yuv420p",
-				"-hls_time", "4",
-				"-hls_playlist_type", "vod",
-				"-hls_segment_filename", filepath.Join(outDir, "seg%03d.ts"),
-				filepath.Join(outDir, "index.m3u8"),
+				tmpMP4,
 			)
 
-			if err := runFFmpeg(fallback); err != nil {
+			if err := runFFmpeg(cpuScaleArgs); err != nil {
 				storage.SetVideoError(id)
-				return fmt.Errorf("failed quality %s", q.ID)
+				return fmt.Errorf("scale failed for quality %s: %w", q.ID, err)
 			}
 		}
+
+		// ============================================
+		// ШАГ 2: Конвертируем MP4 в HLS fMP4
+		// ============================================
+		hlsArgs := []string{
+			"-y",
+			"-i", tmpMP4,
+			"-map", "0:v:0",
+			"-map", "0:a:0",
+			"-c:v", "libx264", // ✅ CPU, а не NVENC
+			"-preset", "veryfast",
+			"-crf", "23",
+			"-pix_fmt", "yuv420p",
+			"-c:a", "aac",
+			"-b:a", "256k",
+			"-ar", "44100",
+			"-ac", "2",
+			"-movflags", "+empty_moov+default_base_moof+frag_keyframe",
+			"-hls_time", "4",
+			"-hls_playlist_type", "vod",
+			"-hls_segment_type", "fmp4",
+			"-hls_fmp4_init_filename", "init.mp4",
+			"-hls_segment_filename", filepath.Join(outDir, "seg%03d.m4s"),
+			filepath.Join(outDir, "index.m3u8"),
+		}
+
+		log.Println("HLS ARGS:", strings.Join(hlsArgs, " "))
+		if err := runFFmpeg(hlsArgs); err != nil {
+			log.Println("HLS conversion failed, trying CPU fallback:", q.ID)
+
+			// Fallback на CPU для HLS
+			cpuHlsArgs := []string{
+				"-y",
+				"-i", tmpMP4,
+				"-map", "0:v:0",
+				"-map", "0:a:0",
+				"-c:v", "libx264",
+				"-preset", "veryfast",
+				"-crf", "23",
+				"-pix_fmt", "yuv420p",
+				"-c:a", "aac",
+				"-b:a", "256k",
+				"-ar", "44100",
+				"-ac", "2",
+				"-movflags", "+empty_moov+default_base_moof+frag_keyframe",
+				"-hls_time", "4",
+				"-hls_playlist_type", "vod",
+				"-hls_segment_type", "fmp4",
+				"-hls_fmp4_init_filename", "init.mp4",
+				"-hls_segment_filename", filepath.Join(outDir, "seg%03d.m4s"),
+				filepath.Join(outDir, "index.m3u8"),
+			}
+
+			if err := runFFmpeg(cpuHlsArgs); err != nil {
+				storage.SetVideoError(id)
+				return fmt.Errorf("HLS conversion failed for quality %s: %w", q.ID, err)
+			}
+		}
+
+		// Удаляем временный MP4
+		os.Remove(tmpMP4)
 	}
 
 	// =======================
@@ -849,6 +920,11 @@ func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bo
 
 	last := qualities[len(qualities)-1].ID
 	storage.SetVideoStage(id, last, 100)
+
+	// Сохраняем формат HLS
+	if err := storage.SetVideoHLSFormat(id, "fmp4"); err != nil {
+		log.Println("SetVideoHLSFormat error:", err)
+	}
 
 	if err := storage.SetVideoReadyWithThumbnail(id, "/api/stream/"+id+"/thumb.jpg"); err != nil {
 		return err
