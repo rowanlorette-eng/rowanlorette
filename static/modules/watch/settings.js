@@ -12,17 +12,29 @@ const SETTINGS = {
   playerVolume: "playerVolume",
 };
 
+const savedPlaybackSpeed = parseFloat(
+    localStorage.getItem("playbackSpeed"),
+);
+
 // --- Состояние ---
 let state = {
   hlsInstance: null,
   savedQualityValue:
     parseInt(localStorage.getItem(SETTINGS.qualityPosition)) || 1080,
   savedQualityIndex: 0,
+  speed:
+      Number.isFinite(savedPlaybackSpeed) &&
+      savedPlaybackSpeed >= 0.25 &&
+      savedPlaybackSpeed <= 2
+          ? savedPlaybackSpeed
+          : 1,
   autoplayEnabled: localStorage.getItem(SETTINGS.autoplayEnabled) === "1",
   repeatEnabled: localStorage.getItem(SETTINGS.repeatEnabled) === "1",
   player: null,
   qualityMenu: null,
   qualityBtn: null,
+  speedMenu: null,
+  speedBtn: null,
   settingsMenu: null,
   settingsBtn: null,
   audioSettingsBtn: null,
@@ -49,6 +61,80 @@ let state = {
  */
 function isMobileDevice() {
   return window.innerWidth <= 900;
+}
+
+function formatPlaybackSpeed(speed) {
+  return `${Number(speed).toFixed(2).replace(/\.00$/, "")}×`;
+}
+
+function applyPlaybackSpeed() {
+  if (!state.player) return;
+
+  state.player.playbackRate = state.speed;
+}
+
+function updatePlaybackSpeedUI() {
+  const speedBtn = state.settingsMenu?.querySelector("#speedBtn");
+  const speedLabel = state.settingsMenu?.querySelector(".speed-label");
+  const speedCurrent = state.settingsMenu?.querySelector("#speedCurrent");
+  const speedRange = state.settingsMenu?.querySelector("#speedRange");
+
+  const formattedSpeed = formatPlaybackSpeed(state.speed);
+
+  if (speedLabel) {
+    speedLabel.textContent = formattedSpeed;
+  }
+
+  if (speedCurrent) {
+    speedCurrent.textContent = formattedSpeed;
+  }
+
+  if (speedRange) {
+    speedRange.value = state.speed;
+  }
+
+  // Небольшая подсветка самой кнопки при нестандартной скорости.
+  if (speedBtn) {
+    speedBtn.classList.toggle("speed-active", state.speed !== 1);
+  }
+}
+
+function setPlaybackSpeed(speed) {
+  const value = Number(speed);
+
+  if (!Number.isFinite(value)) return;
+
+  const clampedSpeed = Math.min(2, Math.max(0.25, value));
+
+  state.speed = clampedSpeed;
+
+  applyPlaybackSpeed();
+
+  localStorage.setItem("playbackSpeed", String(clampedSpeed));
+
+  updatePlaybackSpeedUI();
+}
+
+function toggleSpeedMenu() {
+  if (!state.speedMenu) return;
+
+  const isVisible = state.speedMenu.classList.contains("active");
+
+  // Если открываем скорость — закрываем качество.
+  if (!isVisible && state.qualityMenu) {
+    state.qualityMenu.style.display = "none";
+    state.qualityMenu.classList.remove("active");
+  }
+
+  if (isVisible) {
+    state.speedMenu.style.display = "none";
+    state.speedMenu.classList.remove("active");
+  } else {
+    state.speedMenu.style.display = "flex";
+    state.speedMenu.classList.add("active");
+  }
+
+  updatePlaybackSpeedUI();
 }
 
 /**
@@ -80,6 +166,8 @@ export function initSettings(
   state.player = playerElement;
   state.qualityMenu = qualityMenuElement;
   state.qualityBtn = qualityBtnElement;
+  state.speedMenu = document.getElementById("speedMenu");
+  state.speedBtn = document.getElementById("speedBtn");
   state.settingsMenu = settingsMenuElement;
   state.settingsBtn = settingsBtnElement;
   state.audioSettingsBtn = audioSettingsBtnElement;
@@ -91,6 +179,9 @@ export function initSettings(
 
   // Заменяем setupSwipeToClose на setupBottomSheet
   setupBottomSheet();
+
+  applyPlaybackSpeed();
+  updatePlaybackSpeedUI();
 
   return {
     autoplayEnabled: state.autoplayEnabled,
@@ -524,6 +615,7 @@ export function getSettings() {
     autoplayEnabled: state.autoplayEnabled,
     repeatEnabled: state.repeatEnabled,
     qualityPosition: state.savedQualityIndex,
+    speed: state.speed,
   };
 }
 
@@ -553,6 +645,11 @@ function openSettingsMenu() {
       state.qualityMenu.classList.remove("active");
     }
 
+    if (state.speedMenu) {
+      state.speedMenu.style.display = "none";
+      state.speedMenu.classList.remove("active");
+    }
+
     menu.classList.add("open");
     menu.style.transform = "";
     menu.style.transition = "";
@@ -574,6 +671,11 @@ function openSettingsMenu() {
     if (state.qualityMenu) {
       state.qualityMenu.style.display = "none";
       state.qualityMenu.classList.remove("active");
+    }
+
+    if (state.speedMenu) {
+      state.speedMenu.style.display = "none";
+      state.speedMenu.classList.remove("active");
     }
 
     menu.classList.add("open");
@@ -605,6 +707,11 @@ function closeAllMenus() {
   if (state.qualityMenu) {
     state.qualityMenu.style.display = "none";
     state.qualityMenu.classList.remove("active");
+  }
+
+  if (state.speedMenu) {
+    state.speedMenu.style.display = "none";
+    state.speedMenu.classList.remove("active");
   }
 
   if (state.settingsMenu) {
@@ -806,6 +913,27 @@ function toggleSettingsMenu() {
  * Настройка обработчиков событий
  */
 function setupEventListeners() {
+  // --- Клик по кнопке скорости ---
+  if (state.speedBtn) {
+    state.speedBtn.onclick = (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+
+      toggleSpeedMenu();
+    };
+  }
+
+// --- Изменение скорости через ползунок ---
+  if (state.speedMenu) {
+    const speedRange = state.speedMenu.querySelector("#speedRange");
+
+    if (speedRange) {
+      speedRange.addEventListener("input", (e) => {
+        setPlaybackSpeed(e.target.value);
+      });
+    }
+  }
+
   // --- Клик по кнопке настроек ---
   if (state.settingsBtn) {
     state.settingsBtn.onclick = (e) => {
@@ -853,11 +981,17 @@ function setupEventListeners() {
         state.qualityMenu.style.maxHeight = "";
         state.qualityMenu.style.overflowY = "";
       } else {
-        // Открываем меню качества
+        // Закрываем меню скорости.
+        if (state.speedMenu) {
+          state.speedMenu.style.display = "none";
+          state.speedMenu.classList.remove("active");
+        }
+
+        // Открываем меню качества.
         state.qualityMenu.style.display = "flex";
         state.qualityMenu.classList.add("active");
 
-        // На мобилке скроллим к меню качества
+        // На мобилке скроллим к меню качества.
         if (isMobileDevice()) {
           setTimeout(() => {
             if (state.qualityMenu) {

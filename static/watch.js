@@ -497,7 +497,9 @@ function showControls() {
   buffer.style.opacity = "1";
   buffer.style.transform = "translateY(0)";
 
-  if (settingsMenu.classList.contains("open")) {
+  // На мобильном settingsMenu — отдельный Bottom Sheet.
+  // Его transform/opacity полностью контролирует settings.js.
+  if (window.innerWidth > 900 && settingsMenu.classList.contains("open")) {
     settingsMenu.style.opacity = "1";
     settingsMenu.style.transform = "translateY(0)";
     settingsMenu.style.pointerEvents = "auto";
@@ -515,7 +517,8 @@ function hideControls() {
   buffer.style.opacity = "0";
   buffer.style.transform = "translateY(20px)";
 
-  if (settingsMenu.classList.contains("open")) {
+  // На мобильном Bottom Sheet вообще не трогаем.
+  if (window.innerWidth > 900 && settingsMenu.classList.contains("open")) {
     settingsMenu.style.opacity = "0";
     settingsMenu.style.transform = "translateY(20px)";
     settingsMenu.style.pointerEvents = "none";
