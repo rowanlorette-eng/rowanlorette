@@ -81,15 +81,14 @@ var ffmpegVideoArgs = map[string][]string{
 	"cpu": {
 		"-c:v", "libx264",
 		"-preset", "slow",
-		"-crf", "18",
-		"-maxrate", "20M",
-		"-bufsize", "40M",
 		"-pix_fmt", "yuv420p",
 	},
 
 	// === Intel QSV ===
 	"intel": {
 		"-c:v", "h264_qsv",
+		"-preset", "medium",
+		"-pix_fmt", "nv12",
 	},
 
 	// === NVIDIA NVENC ===
@@ -97,10 +96,6 @@ var ffmpegVideoArgs = map[string][]string{
 		"-c:v", "h264_nvenc",
 		"-preset", "p5",
 		"-rc", "vbr",
-		"-cq", "19",
-		"-b:v", "0",
-		"-maxrate", "25M",
-		"-bufsize", "50M",
 		"-pix_fmt", "yuv420p",
 	},
 
@@ -115,11 +110,13 @@ var ffmpegVideoArgs = map[string][]string{
 	// === AMD VAAPI ===
 	"amd_vaapi": {
 		"-c:v", "h264_vaapi",
+		"-pix_fmt", "nv12",
 	},
 
 	// === AMD AMF ===
 	"amd_amf": {
 		"-c:v", "h264_amf",
+		"-pix_fmt", "yuv420p",
 	},
 }
 
@@ -647,21 +644,23 @@ func VideoStatusHandler(storage *sqlite.Storage) http.HandlerFunc {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+
 		if v == nil {
 			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
 
-		// =========================
-		// ВАЖНО: БЕЗ ffprobe в status
-		// =========================
-		// fallback значение (если файл ещё не готов или метаданные не известны)
-		// если видео уже готово — можно попытаться аккуратно определить размер,
-		// но ТОЛЬКО если input существует
-		// --- фикс: учитываем текущую стадию ---
+		// ============================================
+		// Определяем максимальное разрешение
+		// ============================================
+
 		maxHeight := v.Height
 
-		// если уже есть текущая стадия (например "1440")
+		// Stage может содержать числовую стадию:
+		// "4320", "2160", "1440", "1080" и т.д.
+		//
+		// "Audio" намеренно игнорируем, поскольку
+		// Audio не является разрешением.
 		if v.Stage != "" {
 			if h, err := strconv.Atoi(v.Stage); err == nil {
 				if h > maxHeight {
@@ -669,35 +668,51 @@ func VideoStatusHandler(storage *sqlite.Storage) http.HandlerFunc {
 				}
 			}
 		}
-		if maxHeight <= 0 {
-			resp := VideoAPIResponse{
-				Stages:       []StageDTO{},
-				CurrentStage: "",
-				Status:       v.Status,
-				Progress:     v.Progress,
+
+		// ============================================
+		// Формируем pipeline
+		// ============================================
+
+		stages := make([]StageDTO, 0)
+
+		// Audio всегда является первой стадией pipeline.
+		stages = append(stages, StageDTO{
+			ID:    "Audio",
+			Label: "Audio",
+		})
+
+		// Видео-качества добавляем только если
+		// известно исходное разрешение.
+		if maxHeight > 0 {
+
+			qualities := selectQualitiesByHeight(
+				maxHeight,
+				v.AllQualities,
+			)
+
+			for _, q := range qualities {
+				stages = append(stages, StageDTO{
+					ID:    q.ID,
+					Label: q.Label,
+				})
 			}
-
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(resp)
-			return
 		}
-		// генерируем стадии
-		all := v.AllQualities
 
-		qualities := selectQualitiesByHeight(maxHeight, all)
-
-		stages := make([]StageDTO, 0, len(qualities))
-		for _, q := range qualities {
-			stages = append(stages, StageDTO{
-				ID:    q.ID,
-				Label: q.Label,
-			})
-		}
+		// ============================================
+		// Текущая стадия
+		// ============================================
 
 		current := v.Stage
-		if current == "" && len(qualities) > 0 {
-			current = qualities[0].ID
+
+		// Если stage ещё не установлен,
+		// можно считать первой стадией Audio.
+		if current == "" {
+			current = "Audio"
 		}
+
+		// ============================================
+		// Ответ
+		// ============================================
 
 		resp := VideoAPIResponse{
 			Stages:       stages,
@@ -801,22 +816,14 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 	hasAudio, err := hasAudioStream(input)
 	if err != nil {
 		storage.SetVideoError(id)
-		return fmt.Errorf(
-			"ffprobe audio detection failed: %w",
-			err,
-		)
+		return fmt.Errorf("ffprobe audio detection failed: %w", err)
 	}
 
-	log.Printf(
-		"HAS AUDIO: %v",
-		hasAudio,
-	)
+	log.Printf("HAS AUDIO: %v", hasAudio)
 
 	if !hasAudio {
 		storage.SetVideoError(id)
-		return fmt.Errorf(
-			"input video has no audio stream; separate audio HLS cannot be created",
-		)
+		return fmt.Errorf("input video has no audio stream; separate audio HLS cannot be created")
 	}
 
 	// ============================================
@@ -826,43 +833,33 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 	profile, ok := ffmpegVideoArgs[MODE]
 
 	if !ok {
-		log.Println(
-			"Unknown MODE, fallback to cpu:",
-			MODE,
-		)
+		log.Println("Unknown MODE, fallback to cpu:", MODE)
 
 		profile = ffmpegVideoArgs["cpu"]
 	}
 
-	log.Println(
-		"PROFILE:",
-		profile,
-	)
+	log.Println("PROFILE:", profile)
 
 	// ============================================
 	// 6. Выбираем качества
 	// ============================================
 
-	qualities := selectQualitiesByHeight(
-		height,
-		all,
-	)
+	qualities := selectQualitiesByHeight(height, all)
 
 	if len(qualities) == 0 {
 		storage.SetVideoError(id)
-		return fmt.Errorf(
-			"no qualities generated",
-		)
+		return fmt.Errorf("no qualities generated")
 	}
 
 	// ============================================
 	// 7. INPUT → AUDIO HLS НАПРЯМУЮ
 	// ============================================
 
-	audioDir := filepath.Join(
-		dir,
-		"audio",
-	)
+	if err := storage.SetVideoStage(id, "Audio", 10); err != nil {
+		log.Println("SetVideoStage error:", err)
+	}
+
+	audioDir := filepath.Join(dir, "audio")
 
 	if err := os.MkdirAll(audioDir, 0755); err != nil {
 
@@ -872,13 +869,7 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 	}
 
 	audioHLSArgs := []string{
-		"-y",
-
-		// =========================================
-		// INPUT
-		// =========================================
-
-		"-i", input,
+		"-y", "-i", input,
 
 		// =========================================
 		// Только первый audio stream
@@ -891,7 +882,7 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 		// =========================================
 
 		"-c:a", "aac",
-		"-b:a", "256k",
+		"-b:a", "160k",
 		"-ar", "44100",
 		"-ac", "2",
 
@@ -899,7 +890,7 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 		// HLS
 		// =========================================
 
-		"-hls_time", "4",
+		"-hls_time", "6",
 
 		"-hls_playlist_type", "vod",
 
@@ -930,32 +921,15 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 
 	for i, q := range qualities {
 
-		progress := 10 + int(
-			float64(i+1)/
-				float64(len(qualities))*
-				80,
-		)
+		progress := 10 + int(float64(i+1)/float64(len(qualities))*80)
 
-		if err := storage.SetVideoStage(
-			id,
-			q.ID,
-			progress,
-		); err != nil {
-			log.Println(
-				"SetVideoStage error:",
-				err,
-			)
+		if err := storage.SetVideoStage(id, q.ID, progress); err != nil {
+			log.Println("SetVideoStage error:", err)
 		}
 
-		outDir := filepath.Join(
-			dir,
-			q.ID,
-		)
+		outDir := filepath.Join(dir, q.ID)
 
-		if err := os.MkdirAll(
-			outDir,
-			0755,
-		); err != nil {
+		if err := os.MkdirAll(outDir, 0755); err != nil {
 			storage.SetVideoError(id)
 			return err
 		}
@@ -973,22 +947,11 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 			// Только video
 			// =====================================
 
-			"-map", "0:v:0",
-
-			// =====================================
-			// Scale
-			// =====================================
-
-			"-vf",
+			"-map", "0:v:0", "-vf",
 			fmt.Sprintf(
 				"scale=-2:%d",
 				q.Height,
 			),
-
-			// =====================================
-			// VIDEO ENCODER
-			// =====================================
-
 		}
 
 		hlsArgs = append(
@@ -996,51 +959,41 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 			profile...,
 		)
 
-		// =========================================
-		// Синхронизация keyframes
-		//
-		// HLS = 4 sec
-		// Keyframe = каждые 4 sec
-		//
-		// Это помогает делать adaptive switching
-		// между 1440/1080/720 более предсказуемым.
-		// =========================================
+		bitrateByHeight := map[int]string{
+			4320: "25000k",
+			2160: "16000k",
+			1440: "10000k",
+			1080: "6000k",
+			720:  "3000k",
+			480:  "1800k",
+			360:  "1000k",
+			240:  "500k",
+			144:  "250k",
+		}
+
+		if bitrate, ok := bitrateByHeight[q.Height]; ok {
+			hlsArgs = append(
+				hlsArgs,
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+				"-bufsize", bitrate,
+			)
+		}
 
 		hlsArgs = append(
 			hlsArgs,
-
 			"-force_key_frames",
-			"expr:gte(t,n_forced*4)",
-
-			// =====================================
-			// Audio НЕТ
-			// =====================================
-
+			"expr:gte(t,n_forced*6)",
 			"-an",
-
-			// =====================================
-			// fMP4
-			// =====================================
-
 			"-movflags",
 			"+empty_moov+default_base_moof+frag_keyframe",
-
-			// =====================================
-			// HLS
-			// =====================================
-
-			"-hls_time", "4",
-
+			"-hls_time", "6",
 			"-hls_playlist_type", "vod",
-
 			"-hls_segment_type", "fmp4",
-
 			"-hls_fmp4_init_filename",
 			"init.mp4",
-
 			"-hls_segment_filename",
 			"seg%03d.m4s",
-
 			"index.m3u8",
 		)
 
@@ -1164,29 +1117,11 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 	// 11. THUMBNAIL
 	// ============================================
 
-	thumbPath := filepath.Join(
-		dir,
-		"thumb.jpg",
-	)
+	thumbPath := filepath.Join(dir, "thumb.jpg")
 
 	cmd := exec.Command(
-		FFMPATH,
-
-		"-y",
-
-		"-ss",
-		thumbTime,
-
-		"-i",
-		input,
-
-		"-frames:v",
-		"1",
-
-		"-q:v",
-		"2",
-
-		thumbPath,
+		FFMPATH, "-y", "-ss", thumbTime, "-i", input,
+		"-frames:v", "1", "-q:v", "2", thumbPath,
 	)
 
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -1210,40 +1145,23 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 
 	last := qualities[len(qualities)-1].ID
 
-	if err := storage.SetVideoStage(
-		id,
-		last,
-		100,
-	); err != nil {
-		log.Println(
-			"SetVideoStage final error:",
-			err,
-		)
+	if err := storage.SetVideoStage(id, last, 100); err != nil {
+		log.Println("SetVideoStage final error:", err)
 	}
 
 	// ============================================
 	// 13. HLS FORMAT
 	// ============================================
 
-	if err := storage.SetVideoHLSFormat(
-		id,
-		"fmp4",
-	); err != nil {
-
-		log.Println(
-			"SetVideoHLSFormat error:",
-			err,
-		)
+	if err := storage.SetVideoHLSFormat(id, "fmp4"); err != nil {
+		log.Println("SetVideoHLSFormat error:", err)
 	}
 
 	// ============================================
 	// 14. READY
 	// ============================================
 
-	if err := storage.SetVideoReadyWithThumbnail(
-		id,
-		"/api/stream/"+id+"/thumb.jpg",
-	); err != nil {
+	if err := storage.SetVideoReadyWithThumbnail(id, "/api/stream/"+id+"/thumb.jpg"); err != nil {
 		return err
 	}
 
@@ -1252,10 +1170,7 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 	// ============================================
 
 	if err := os.Remove(input); err != nil {
-		log.Println(
-			"cannot remove input:",
-			err,
-		)
+		log.Println("cannot remove input:", err)
 	}
 
 	return nil
@@ -1285,19 +1200,10 @@ func runFFmpeg(args []string, dir string) error {
 	if err != nil {
 		log.Println("FFMPEG FAILED")
 		log.Println("DIR:", dir)
-		log.Println(
-			"ARGS:",
-			strings.Join(args, " "),
-		)
-		log.Println(
-			"OUTPUT:",
-			string(out),
-		)
+		log.Println("ARGS:", strings.Join(args, " "))
+		log.Println("OUTPUT:", string(out))
 
-		return fmt.Errorf(
-			"ffmpeg error: %w",
-			err,
-		)
+		return fmt.Errorf("ffmpeg error: %w", err)
 	}
 
 	// ============================================

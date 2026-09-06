@@ -817,6 +817,39 @@ video {
   display: none; /* убираем градиент при разворачивании */
 }
 
+.description-timestamp {
+  color: #065fd4;
+  cursor: pointer;
+  font: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.description-timestamp:hover {
+  text-decoration: underline;
+}
+
+.mention {
+  color: #5865F2;
+  font-weight: 500;
+}
+
+.spoiler {
+  background: #2d2d2d;
+  color: transparent;
+  border-radius: 4px;
+  padding: 0 4px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.spoiler.spoiler-revealed {
+  background: transparent;
+  color: inherit;
+}
+
 /* ===== ВИДЕО ОБЁРТКА ===== */
 #videoWrapper {
   position: relative;
