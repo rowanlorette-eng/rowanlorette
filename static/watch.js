@@ -312,6 +312,8 @@ async function load() {
     return;
   }
 
+  player.poster = videoData.thumbnail || "";
+
   let streamURL = videoData.stream_url;
   if (!streamURL.endsWith(".m3u8")) {
     streamURL = streamURL.replace(/\/+$/, "") + "/index.m3u8";
