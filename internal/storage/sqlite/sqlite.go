@@ -108,9 +108,20 @@ func (s *Storage) GetVideo(id string) (*Video, error) {
 	var stage sql.NullString
 	var thumb sql.NullString
 	var hlsFormat sql.NullString
+	var allQual sql.NullInt64
 
 	row := s.DB.QueryRow(`
-		SELECT title, status, thumbnail, description, progress, stage, all_qualities, hls_format
+		SELECT
+			title,
+			status,
+			thumbnail,
+			description,
+			progress,
+			stage,
+			width,
+			height,
+			all_qualities,
+			hls_format
 		FROM videos
 		WHERE id = ?
 	`, id)
@@ -118,15 +129,27 @@ func (s *Storage) GetVideo(id string) (*Video, error) {
 	var v Video
 	v.ID = id
 
-	var allQual sql.NullInt64
+	err := row.Scan(
+		&v.Title,
+		&v.Status,
+		&thumb,
+		&desc,
+		&v.Progress,
+		&stage,
+		&v.Width,
+		&v.Height,
+		&allQual,
+		&hlsFormat,
+	)
 
-	err := row.Scan(&v.Title, &v.Status, &thumb, &desc, &v.Progress, &stage, &allQual, &hlsFormat)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
+
 		return nil, fmt.Errorf("GetVideo scan failed: %w", err)
 	}
+
 	if allQual.Valid && allQual.Int64 == 1 {
 		v.AllQualities = true
 	}

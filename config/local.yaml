@@ -1,4 +1,4 @@
-env: "local" #//local dev prod
+env: "dev" #//local dev prod
 storage_path: "data.db"
 static: "./static"
 videos: "videos"

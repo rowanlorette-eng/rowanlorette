@@ -18,12 +18,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// ===== КАЧЕСТВА =====
-
 var VIDEOPATH = config.CFG.VideosPath
 var STATICPATH = config.CFG.StaticPath
 var MODE = config.CFG.FFmpegProfile
 var FFMPATH = config.CFG.FFmpegPATH
+var ENVIROMENT = config.CFG.Env
 
 func init() {
 	mime.AddExtensionType(".m3u8", "application/vnd.apple.mpegurl")
@@ -228,7 +227,9 @@ func getVideoResolution(input string) (width int, height int, err error) {
 		return 0, 0, fmt.Errorf("invalid height '%s': %v", parts[1], err)
 	}
 
-	log.Printf("VIDEO RESOLUTION: %d x %d", w, h)
+	if ENVIROMENT == "dev" {
+		log.Printf("VIDEO RESOLUTION: %d x %d", w, h)
+	}
 
 	return w, h, nil
 }
@@ -416,8 +417,34 @@ func PublishHandler(storage *sqlite.Storage) http.HandlerFunc {
 			writeJSONError(w, http.StatusInternalServerError, "cannot get video record")
 			return
 		}
-		// Если height == 0, значит это аудио (мы так сохраняем в UploadFinishHandler)
-		isAudio := videoRecord.Height == 0
+
+		isAudio := videoRecord.Height == 0 // Если height == 0, значит это аудио (мы так сохраняем в UploadFinishHandler)
+
+		if ENVIROMENT == "dev" {
+
+			log.Printf(
+				"AFTER GET VIDEO: id=%s width=%d height=%d",
+				id,
+				videoRecord.Width,
+				videoRecord.Height,
+			)
+
+			if videoRecord.Height <= 0 {
+				log.Printf("ERROR: video %s has invalid height in DB", id)
+			}
+
+			log.Printf(
+				"PUBLISH VIDEO RECORD: id=%s width=%d height=%d status=%s stage=%s all=%v",
+				videoRecord.ID,
+				videoRecord.Width,
+				videoRecord.Height,
+				videoRecord.Status,
+				videoRecord.Stage,
+				videoRecord.AllQualities,
+			)
+
+			log.Printf("PUBLISH TYPE DETECTION: height=%d -> isAudio=%v", videoRecord.Height, isAudio)
+		}
 
 		go func() {
 			err := Transcode(storage, id, input, dir, thumbTime, allQualities, isAudio)
@@ -551,6 +578,13 @@ func UploadFinishHandler(storage *sqlite.Storage) http.HandlerFunc {
 			}
 			if err := storage.SetVideoMeta(req.ID, width, height); err != nil {
 				log.Println("SetVideoMeta error:", err)
+				storage.SetVideoError(req.ID)
+				http.Error(w, "failed to save video metadata", 500)
+				return
+			}
+
+			if ENVIROMENT == "dev" {
+				log.Printf("VIDEO META SAVED: id=%s width=%d height=%d", req.ID, width, height)
 			}
 		}
 
@@ -720,8 +754,10 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 		return fmt.Errorf("input file not found: %s", input)
 	}
 
-	log.Println("INPUT:", input)
-	log.Println("VIDEO DIR:", dir)
+	if ENVIROMENT == "dev" {
+		log.Println("INPUT:", input)
+		log.Println("VIDEO DIR:", dir)
+	}
 
 	// ============================================
 	// 3. Получаем длительность
@@ -839,7 +875,6 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 		storage.SetVideoError(id)
 		return fmt.Errorf("invalid video resolution: %dx%d", width, height)
 	}
-	log.Printf("VIDEO: %d x %d", width, height)
 
 	// 5.2 Проверяем наличие аудио
 	hasAudio, err := hasAudioStream(input)
@@ -847,7 +882,10 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 		storage.SetVideoError(id)
 		return fmt.Errorf("ffprobe audio detection failed: %w", err)
 	}
-	log.Printf("HAS AUDIO: %v", hasAudio)
+	if ENVIROMENT == "dev" {
+		log.Printf("VIDEO: %d x %d", width, height)
+		log.Printf("HAS AUDIO: %v", hasAudio)
+	}
 	if !hasAudio {
 		storage.SetVideoError(id)
 		return fmt.Errorf("input video has no audio stream; separate audio HLS cannot be created")
@@ -858,8 +896,9 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 	if !ok {
 		log.Println("Unknown MODE, fallback to cpu:", MODE)
 		profile = ffmpegVideoArgs["cpu"]
+	} else if ENVIROMENT == "dev" {
+		log.Println("PROFILE:", profile)
 	}
-	log.Println("PROFILE:", profile)
 
 	// 5.4 Выбираем качества
 	qualities := selectQualitiesByHeight(height, all)
@@ -944,7 +983,9 @@ func Transcode(storage *sqlite.Storage, id string, input string, dir string, thu
 			"-hls_segment_filename", "seg%03d.m4s",
 			"index.m3u8",
 		)
-		log.Println("VIDEO HLS ARGS:", strings.Join(hlsArgs, " "))
+		if ENVIROMENT == "dev" {
+			log.Println("VIDEO HLS ARGS:", strings.Join(hlsArgs, " "))
+		}
 		if err := runFFmpeg(hlsArgs, outDir); err != nil {
 			storage.SetVideoError(id)
 			return fmt.Errorf("HLS conversion failed for quality %s: %w", q.ID, err)
