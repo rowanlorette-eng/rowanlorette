@@ -14,74 +14,58 @@ export function parseChapters(description) {
   if (!description || typeof description !== "string") return [];
 
   const chapters = [];
+  const seenTimes = new Set();
 
-  // ============================================================
-  // ФОРМАТ 1: ДИАПАЗОН (0:00 - 1:16 Название)
-  // ============================================================
-  const rangeRegex =
-    /(?:^|\n)\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*[-–—]\s*(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)/g;
+  // Универсальный regex:
+  // 1. Опциональные скобки: [ ( { или ничего
+  // 2. Таймкод: 0:00, 00:00, 1:23:45, 01:23:45
+  // 3. Опциональные закрывающие скобки: ] ) }
+  // 4. Разделитель: любые не-буквенные символы (пробел, -, ✦, •, и т.д.)
+  // 5. Название: всё до конца строки
+  const lineRegex =
+    /^\s*[\[\(\{]?\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*[\]\)\}]?\s*[-–—:•·✦★☆✧✪✫✬✭✮✯❂✵✶✷✸✹✺✻✼❃❉❊❋※⁂⁎⁑✢✣✤✥|\s]*\s*(.+?)\s*$/;
 
-  let match;
+  const lines = description.split(/\r?\n/);
 
-  while ((match = rangeRegex.exec(description)) !== null) {
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    const match = line.match(lineRegex);
+    if (!match) continue;
+
     const timeStr = match[1];
-    const title = match[3].trim();
+    let title = (match[2] || "").trim();
+
+    // Чистим название от мусора
+    title = title
+      .replace(/^[✦★☆✧✪✫✬✭✮✯❂✵✶✷✸✹✺✻✼❃❉❊❋※⁂⁎⁑✢✣✤✥\-–—•·|:\s]+/, "")
+      .replace(/[✦★☆✧✪✫✬✭✮✯❂✵✶✷✸✹✺✻✼❃❉❊❋※⁂⁎⁑✢✣✤✥]+$/, "")
+      .trim();
+
+    if (!title || title.length < 2) continue;
+
+    // Отсеиваем строки-заголовки типа "TRACKLIST", "TRACK IDs:"
+    if (/^(tracklist|track\s*ids?|треклист|треки)[\s:]*$/i.test(title)) {
+      continue;
+    }
+
     const seconds = timeToSeconds(timeStr);
+    if (seconds === null) continue;
 
-    if (seconds !== null) {
-      chapters.push({
-        time: seconds,
-        title: title,
-        timeStr: timeStr,
-      });
-    }
+    // Защита от дубликатов
+    if (seenTimes.has(seconds)) continue;
+    seenTimes.add(seconds);
+
+    chapters.push({
+      time: seconds,
+      title: title,
+      timeStr: timeStr,
+    });
   }
 
-  // ============================================================
-  // ФОРМАТ 2: ОДИНОЧНЫЙ (0:00 Название)
-  // ============================================================
-  // Применяем ТОЛЬКО если формат 1 не дал результатов
-  if (chapters.length === 0) {
-    const singleRegex = /(?:^|\n)\s*(\d{1,2}:\d{2}(?::\d{2})?)\s+(.+)/g;
-
-    while ((match = singleRegex.exec(description)) !== null) {
-      const timeStr = match[1];
-      let title = match[2].trim();
-
-      // Убираем хвостовые переносы строк
-      title = title.split("\n")[0].trim();
-
-      // Пропускаем строки, которые не похожи на название трека
-      // (например, "TRACKLIST", "TRACK IDs:", пустые строки)
-      if (!title || title.length < 2) continue;
-
-      const seconds = timeToSeconds(timeStr);
-
-      if (seconds !== null) {
-        chapters.push({
-          time: seconds,
-          title: title,
-          timeStr: timeStr,
-        });
-      }
-    }
-  }
-
-  // Сортируем по времени
   chapters.sort((a, b) => a.time - b.time);
-
-  // Убираем дубликаты (если вдруг попали одинаковые таймкоды)
-  const unique = [];
-  let lastTime = -1;
-
-  for (const ch of chapters) {
-    if (ch.time !== lastTime) {
-      unique.push(ch);
-      lastTime = ch.time;
-    }
-  }
-
-  return unique;
+  return chapters;
 }
 
 /**
@@ -167,10 +151,15 @@ export function setChaptersVisibility(visible) {
 export function buildChapters(chapters, duration) {
   if (!chaptersContainer) return;
 
+  // Полный сброс перед построением
+  chaptersData = [];
+  totalDuration = 0;
+  currentChapterIndex = -1;
+  chaptersContainer.innerHTML = "";
+
+  // Только теперь заполняем
   chaptersData = chapters;
   totalDuration = duration || 0;
-
-  chaptersContainer.innerHTML = "";
 
   if (!chapters.length || !totalDuration) {
     return;
@@ -219,7 +208,8 @@ export function buildChapters(chapters, duration) {
     progress.style.height = "100%";
     progress.style.width = "0%";
     progress.style.background = "rgba(255, 255, 255, 0.9)";
-    progress.style.transition = "width 0.1s linear";
+    progress.style.transition = "none";
+    progress.style.willChange = "width";
     progress.style.borderRadius = "999px";
     segment.appendChild(progress);
 
@@ -306,6 +296,8 @@ export function resetChapters() {
   currentChapterIndex = -1;
   if (chaptersContainer) {
     chaptersContainer.innerHTML = "";
+    chaptersContainer.style.opacity = "0";
+    chaptersContainer.style.transform = "translateY(20px)";
   }
 }
 

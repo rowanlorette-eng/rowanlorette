@@ -311,6 +311,10 @@ async function load() {
 
   // --- Парсинг и построение глав ---
   resetChapters();
+
+  // Ждём, пока player освободится от старого источника
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
   const chapters = parseChapters(videoData.description);
 
   if (chapters.length > 0) {
@@ -639,16 +643,19 @@ bigPlay.onclick = () => {
 
 let rafId = null;
 
-function updateProgressLoop() {
+function renderProgress() {
   const current = player.currentTime;
   const duration = player.duration || 0;
 
-  if (duration) {
-    seek.value = (current / duration) * 100;
-    updateChaptersProgress(current);
-  }
+  if (!duration || !isFinite(duration)) return;
 
-  // --- Обновляем текст времени ---
+  // Обновляем seek
+  seek.value = (current / duration) * 100;
+
+  // Обновляем главы
+  updateChaptersProgress(current);
+
+  // Обновляем текст времени
   const fmt = (t) => {
     const h = Math.floor(t / 3600);
     const m = Math.floor((t % 3600) / 60);
@@ -664,44 +671,52 @@ function updateProgressLoop() {
   if (time) {
     time.innerText = `${fmt(current)} / ${fmt(duration)}`;
   }
-
-  rafId = requestAnimationFrame(updateProgressLoop);
 }
 
-// Запускаем цикл
-player.addEventListener("play", () => {
-  if (rafId) cancelAnimationFrame(rafId);
-  updateProgressLoop();
-});
+function startProgressLoop() {
+  if (rafId) return;
+  const loop = () => {
+    renderProgress();
+    rafId = requestAnimationFrame(loop);
+  };
+  rafId = requestAnimationFrame(loop);
+}
 
-player.addEventListener("pause", () => {
+function stopProgressLoop() {
   if (rafId) {
     cancelAnimationFrame(rafId);
     rafId = null;
   }
-  // Обновляем один раз при паузе
-  const current = player.currentTime;
-  const duration = player.duration || 0;
-  if (duration) {
-    seek.value = (current / duration) * 100;
-    updateChaptersProgress(current);
-  }
+}
+
+// Запускаем цикл при воспроизведении
+player.addEventListener("play", startProgressLoop);
+
+// Останавливаем при паузе + один раз рендерим
+player.addEventListener("pause", () => {
+  stopProgressLoop();
+  renderProgress();
 });
 
-// Также при seek
-player.addEventListener("seeked", () => {
-  const current = player.currentTime;
-  const duration = player.duration || 0;
-  if (duration) {
-    seek.value = (current / duration) * 100;
-    updateChaptersProgress(current);
-  }
-});
+// Обновляем при seek (мгновенно, без ожидания raf)
+player.addEventListener("seeked", renderProgress);
+player.addEventListener("seeking", renderProgress);
 
+// Обновляем при загрузке метаданных
+player.addEventListener("loadedmetadata", renderProgress);
+player.addEventListener("durationchange", renderProgress);
+
+// Обновляем при перетаскивании seek
 seek.oninput = () => {
   const duration = player.duration || 0;
-  player.currentTime = (seek.value / 100) * duration;
+  if (duration && isFinite(duration)) {
+    player.currentTime = (seek.value / 100) * duration;
+    renderProgress();
+  }
 };
+
+// Первичный рендер
+renderProgress();
 
 // --- VOLUME (unchanged) ---
 volume.oninput = () => {
