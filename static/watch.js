@@ -16,6 +16,7 @@ import {
   resetChapters,
   setChaptersVisibility,
   initTimelineTooltip,
+  updateThumbPosition,
 } from "./modules/watch/chapters.js";
 const params = new URLSearchParams(location.search);
 let id = params.get("v");
@@ -309,35 +310,55 @@ async function load() {
   document.title = (videoData.title || "") + " - Umbrella Play";
   updateDescription(videoData.description);
 
+  // 🔴 СБРАСЫВАЕМ ИСТОЧНИК ДО ПАРСИНГА ГЛАВ
+  if (hlsInstance) {
+    try {
+      hlsInstance.destroy();
+    } catch (e) {}
+    hlsInstance = null;
+  }
+  player.src = "";
+  audioPlayer.src = "";
+
   // --- Парсинг и построение глав ---
   resetChapters();
-
-  // Ждём, пока player освободится от старого источника
-  await new Promise((resolve) => setTimeout(resolve, 0));
 
   const chapters = parseChapters(videoData.description);
 
   if (chapters.length > 0) {
-    // Ждём loadedmetadata — самый надёжный момент
-    const onMetadataLoaded = () => {
-      if (player.duration && isFinite(player.duration) && player.duration > 0) {
-        buildChapters(chapters, player.duration);
-      }
+    // Флаг: ждём именно новый loadedmetadata
+    let chaptersBuilt = false;
+
+    const buildOnMetadata = () => {
+      // Защита от двойного вызова
+      if (chaptersBuilt) return;
+
+      const dur = player.duration;
+      if (!dur || !isFinite(dur) || dur <= 0) return;
+
+      // Дополнительная проверка: duration должна быть "свежей"
+      // Если видео новое, duration будет отличаться от старой.
+      // Просто строим — но только один раз.
+      chaptersBuilt = true;
+      buildChapters(chapters, dur);
+
+      // Отписываемся от всех событий
+      player.removeEventListener("loadedmetadata", buildOnMetadata);
+      player.removeEventListener("durationchange", buildOnMetadata);
+      player.removeEventListener("canplay", buildOnMetadata);
     };
 
-    if (player.duration && isFinite(player.duration) && player.duration > 0) {
-      // Уже загружено (например, при повторном открытии)
-      buildChapters(chapters, player.duration);
-    } else {
-      // Ждём событие
-      player.addEventListener("loadedmetadata", onMetadataLoaded, {
-        once: true,
-      });
-      // Плюс страховка на случай, если metadata уже была
-      player.addEventListener("durationchange", onMetadataLoaded, {
-        once: true,
-      });
-    }
+    // Всегда ждём loadedmetadata для НОВОГО источника
+    player.addEventListener("loadedmetadata", buildOnMetadata);
+    player.addEventListener("durationchange", buildOnMetadata);
+    player.addEventListener("canplay", buildOnMetadata);
+
+    // Страховка: если через 5 секунд так и не сработало — пробуем
+    setTimeout(() => {
+      if (!chaptersBuilt) {
+        buildOnMetadata();
+      }
+    }, 5000);
   }
 
   if (videoData.status === "processing") {
@@ -358,14 +379,6 @@ async function load() {
     streamURL = streamURL.replace(/\/+$/, "") + "/index.m3u8";
   }
 
-  if (hlsInstance) {
-    try {
-      hlsInstance.destroy();
-    } catch (e) {}
-    hlsInstance = null;
-  }
-  player.src = "";
-  audioPlayer.src = "";
   showLoader();
 
   if (Hls.isSupported()) {
@@ -652,8 +665,11 @@ function renderProgress() {
   // Обновляем seek
   seek.value = (current / duration) * 100;
 
-  // Обновляем главы
+  // Обновляем главы (если есть)
   updateChaptersProgress(current);
+
+  // Обновляем положение thumb — ВСЕГДА
+  updateThumbPosition(current, duration);
 
   // Обновляем текст времени
   const fmt = (t) => {

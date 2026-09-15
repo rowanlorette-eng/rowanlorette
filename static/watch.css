@@ -317,24 +317,41 @@ video {
   appearance: none;
   height: 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.251);
+  background: rgba(255, 255, 255, 0.25); /* ← ВИДИМЫЙ ФОН */
   opacity: 0;
   transform: translateY(20px);
   transition:
     opacity 0.25s ease,
     transform 0.25s ease;
   z-index: 5;
+  cursor: pointer;
 }
 
+/* Убираем thumb — он не нужен */
 .seek::-webkit-slider-thumb {
   appearance: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+/*
+.chapter-thumb {
+  position: absolute;
+  top: 50%;
   width: 12px;
   height: 12px;
   border-radius: 50%;
   background: #fff;
-  cursor: pointer;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 20;
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25);
+  transition: none;
 }
+*/
 
 .buffer {
   position: absolute;
@@ -885,7 +902,7 @@ video {
   display: flex;
   width: auto;
   border-radius: 999px;
-  overflow: hidden;
+  /* overflow: hidden; ← УБИРАЕМ */
   z-index: 4;
   opacity: 0;
   transform: translateY(20px);
@@ -943,6 +960,18 @@ video {
 .chapter-segment:hover .chapter-tooltip {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+
+.chapter-segment:first-child {
+  border-top-left-radius: 999px;
+  border-bottom-left-radius: 999px;
+  overflow: hidden;
+}
+
+.chapter-segment:last-child {
+  border-top-right-radius: 999px;
+  border-bottom-right-radius: 999px;
+  overflow: hidden;
 }
 
 /* На мобильных tooltip может мешать — скрываем */

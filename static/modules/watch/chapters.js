@@ -111,22 +111,56 @@ export function initChapters(seekElement) {
   chaptersContainer.style.display = "flex";
   chaptersContainer.style.width = "auto";
   chaptersContainer.style.borderRadius = "999px";
-  chaptersContainer.style.overflow = "hidden";
   chaptersContainer.style.pointerEvents = "auto";
-  chaptersContainer.style.zIndex = "4"; // ПОД seek (seek = 5)
+  chaptersContainer.style.zIndex = "4";
   chaptersContainer.style.opacity = "0";
   chaptersContainer.style.transform = "translateY(20px)";
   chaptersContainer.style.transition =
     "opacity 0.25s ease, transform 0.25s ease";
 
-  // Вставляем ПЕРЕД seek, чтобы он был ниже по z-index
-  // Вставляем после buffer, перед seek
   const bufferEl = wrapper.querySelector(".buffer");
   if (bufferEl) {
     bufferEl.insertAdjacentElement("afterend", chaptersContainer);
   } else {
     wrapper.insertBefore(chaptersContainer, seekElement);
   }
+
+  // ============================================================
+  // Создаём ОТДЕЛЬНЫЙ thumb — вне chaptersContainer,
+  // чтобы overflow: hidden на контейнере его не обрезал
+  // ============================================================
+  const existingThumb = wrapper.querySelector(".chapter-thumb");
+  if (existingThumb) existingThumb.remove();
+
+  const thumb = document.createElement("div");
+  thumb.className = "chapter-thumb";
+  thumb.style.position = "absolute";
+  thumb.style.left = "16px";
+  thumb.style.right = "16px";
+  thumb.style.bottom = "50px";
+  thumb.style.height = "6px";
+  thumb.style.pointerEvents = "none";
+  thumb.style.zIndex = "6"; // ВЫШЕ chaptersContainer (4) и seek (5)
+  thumb.style.opacity = "0";
+  thumb.style.transform = "translateY(20px)";
+  thumb.style.transition = "opacity 0.25s ease, transform 0.25s ease";
+
+  // Внутренний круг, который будет двигаться по горизонтали
+  const thumbDot = document.createElement("div");
+  thumbDot.className = "chapter-thumb-dot";
+  thumbDot.style.position = "absolute";
+  thumbDot.style.top = "50%";
+  thumbDot.style.left = "0%";
+  thumbDot.style.width = "12px";
+  thumbDot.style.height = "12px";
+  thumbDot.style.borderRadius = "50%";
+  thumbDot.style.background = "#fff";
+  thumbDot.style.transform = "translate(-50%, -50%)";
+  thumbDot.style.boxShadow = "0 0 0 3px rgba(255, 255, 255, 0.25)";
+  thumbDot.style.transition = "none";
+
+  thumb.appendChild(thumbDot);
+  wrapper.appendChild(thumb);
 }
 
 /**
@@ -136,12 +170,23 @@ export function initChapters(seekElement) {
 export function setChaptersVisibility(visible) {
   if (!chaptersContainer) return;
 
+  const wrapper = chaptersContainer.parentElement;
+  const thumb = wrapper ? wrapper.querySelector(".chapter-thumb") : null;
+
   if (visible) {
     chaptersContainer.style.opacity = "1";
     chaptersContainer.style.transform = "translateY(0)";
+    if (thumb) {
+      thumb.style.opacity = "1";
+      thumb.style.transform = "translateY(0)";
+    }
   } else {
     chaptersContainer.style.opacity = "0";
     chaptersContainer.style.transform = "translateY(20px)";
+    if (thumb) {
+      thumb.style.opacity = "0";
+      thumb.style.transform = "translateY(20px)";
+    }
   }
 }
 
@@ -405,6 +450,23 @@ export function initTimelineTooltip(seekElement, playerElement) {
     chaptersContainer.addEventListener("mousemove", onMouseMove);
     chaptersContainer.addEventListener("mouseleave", onMouseLeave);
   }
+}
+
+/**
+ * Обновляет положение thumb на таймлайне.
+ * НЕ зависит от chaptersData — работает всегда.
+ */
+export function updateThumbPosition(currentTime, duration) {
+  if (!duration || !isFinite(duration) || duration <= 0) return;
+
+  const wrapper = document.querySelector(".video-wrapper");
+  if (!wrapper) return;
+
+  const thumbDot = wrapper.querySelector(".chapter-thumb-dot");
+  if (!thumbDot) return;
+
+  const percent = (currentTime / duration) * 100;
+  thumbDot.style.left = percent + "%";
 }
 
 /**
