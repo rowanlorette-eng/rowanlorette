@@ -317,7 +317,7 @@ video {
   appearance: none;
   height: 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.25); /* ← ВИДИМЫЙ ФОН */
+  background: transparent; /* ← ПРОЗРАЧНЫЙ */
   opacity: 0;
   transform: translateY(20px);
   transition:
@@ -902,7 +902,7 @@ video {
   display: flex;
   width: auto;
   border-radius: 999px;
-  /* overflow: hidden; ← УБИРАЕМ */
+  background: rgba(255, 255, 255, 0.25); /* ← серый фон */
   z-index: 4;
   opacity: 0;
   transform: translateY(20px);

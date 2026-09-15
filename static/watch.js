@@ -943,12 +943,13 @@ videoWrapper.addEventListener("touchend", (e) => {
   }
 });
 
-// --- START ---
-showControls();
-load();
 // --- Инициализация глав на таймлайне ---
 initChapters(seek);
 initTimelineTooltip(seek, player);
+
+// --- START ---
+showControls();
+load();
 
 player.volume = lastVolume;
 volume.value = lastVolume;
