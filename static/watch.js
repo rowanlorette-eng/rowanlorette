@@ -8,7 +8,15 @@ import {
   getSettings,
   refreshQualityDisplay,
 } from "./modules/watch/settings.js";
-
+import {
+  parseChapters,
+  initChapters,
+  buildChapters,
+  updateChaptersProgress,
+  resetChapters,
+  setChaptersVisibility,
+  initTimelineTooltip,
+} from "./modules/watch/chapters.js";
 const params = new URLSearchParams(location.search);
 let id = params.get("v");
 
@@ -301,6 +309,33 @@ async function load() {
   document.title = (videoData.title || "") + " - Umbrella Play";
   updateDescription(videoData.description);
 
+  // --- Парсинг и построение глав ---
+  resetChapters();
+  const chapters = parseChapters(videoData.description);
+
+  if (chapters.length > 0) {
+    // Ждём loadedmetadata — самый надёжный момент
+    const onMetadataLoaded = () => {
+      if (player.duration && isFinite(player.duration) && player.duration > 0) {
+        buildChapters(chapters, player.duration);
+      }
+    };
+
+    if (player.duration && isFinite(player.duration) && player.duration > 0) {
+      // Уже загружено (например, при повторном открытии)
+      buildChapters(chapters, player.duration);
+    } else {
+      // Ждём событие
+      player.addEventListener("loadedmetadata", onMetadataLoaded, {
+        once: true,
+      });
+      // Плюс страховка на случай, если metadata уже была
+      player.addEventListener("durationchange", onMetadataLoaded, {
+        once: true,
+      });
+    }
+  }
+
   if (videoData.status === "processing") {
     statusEl.innerText = "Видео обрабатывается...";
     setTimeout(load, 1500);
@@ -498,6 +533,7 @@ function showControls() {
   seek.style.transform = "translateY(0)";
   buffer.style.opacity = "1";
   buffer.style.transform = "translateY(0)";
+  setChaptersVisibility(true);
 
   // На мобильном settingsMenu — отдельный Bottom Sheet.
   // Его transform/opacity полностью контролирует settings.js.
@@ -518,6 +554,8 @@ function hideControls() {
   seek.style.transform = "translateY(20px)";
   buffer.style.opacity = "0";
   buffer.style.transform = "translateY(20px)";
+
+  setChaptersVisibility(false);
 
   // На мобильном Bottom Sheet вообще не трогаем.
   if (window.innerWidth > 900 && settingsMenu.classList.contains("open")) {
@@ -599,23 +637,66 @@ bigPlay.onclick = () => {
   showControls();
 };
 
-player.ontimeupdate = () => {
+let rafId = null;
+
+function updateProgressLoop() {
   const current = player.currentTime;
   const duration = player.duration || 0;
-  seek.value = duration ? (current / duration) * 100 : 0;
 
+  if (duration) {
+    seek.value = (current / duration) * 100;
+    updateChaptersProgress(current);
+  }
+
+  // --- Обновляем текст времени ---
   const fmt = (t) => {
     const h = Math.floor(t / 3600);
     const m = Math.floor((t % 3600) / 60);
     const s = Math.floor(t % 60);
     if (h > 0) {
-      return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+      return `${h}:${m.toString().padStart(2, "0")}:${s
+        .toString()
+        .padStart(2, "0")}`;
     }
     return `${m}:${s.toString().padStart(2, "0")}`;
   };
 
-  time.innerText = `${fmt(current)} / ${fmt(duration)}`;
-};
+  if (time) {
+    time.innerText = `${fmt(current)} / ${fmt(duration)}`;
+  }
+
+  rafId = requestAnimationFrame(updateProgressLoop);
+}
+
+// Запускаем цикл
+player.addEventListener("play", () => {
+  if (rafId) cancelAnimationFrame(rafId);
+  updateProgressLoop();
+});
+
+player.addEventListener("pause", () => {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+  // Обновляем один раз при паузе
+  const current = player.currentTime;
+  const duration = player.duration || 0;
+  if (duration) {
+    seek.value = (current / duration) * 100;
+    updateChaptersProgress(current);
+  }
+});
+
+// Также при seek
+player.addEventListener("seeked", () => {
+  const current = player.currentTime;
+  const duration = player.duration || 0;
+  if (duration) {
+    seek.value = (current / duration) * 100;
+    updateChaptersProgress(current);
+  }
+});
 
 seek.oninput = () => {
   const duration = player.duration || 0;
@@ -834,6 +915,9 @@ videoWrapper.addEventListener("touchend", (e) => {
 // --- START ---
 showControls();
 load();
+// --- Инициализация глав на таймлайне ---
+initChapters(seek);
+initTimelineTooltip(seek, player);
 
 player.volume = lastVolume;
 volume.value = lastVolume;

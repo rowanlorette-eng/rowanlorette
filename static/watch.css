@@ -501,8 +501,8 @@ video {
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.12);
   cursor: pointer;
   transition:
-          transform 0.15s ease,
-          box-shadow 0.15s ease;
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .speed-range:hover::-webkit-slider-thumb {
@@ -832,7 +832,7 @@ video {
 }
 
 .mention {
-  color: #5865F2;
+  color: #5865f2;
   font-weight: 500;
 }
 
@@ -871,6 +871,89 @@ video {
 
 #list::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ===== CHAPTERS ON TIMELINE ===== */
+
+.chapters-container {
+  pointer-events: none;
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 50px;
+  height: 6px;
+  display: flex;
+  width: auto;
+  border-radius: 999px;
+  overflow: hidden;
+  z-index: 4;
+  opacity: 0;
+  transform: translateY(20px);
+  transition:
+    opacity 0.25s ease,
+    transform 0.25s ease;
+}
+
+.chapter-segment {
+  position: relative;
+  height: 100%;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.15);
+  transition: background 0.15s ease;
+  pointer-events: none;
+}
+
+.chapter-segment:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.chapter-progress {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 0%;
+  background: #ff0000;
+  border-radius: 999px;
+  transition: none;
+}
+
+/* Tooltip с названием главы */
+.chapter-tooltip {
+  position: absolute;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%) translateY(5px);
+  background: rgba(0, 0, 0, 0.9);
+  color: #fff;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    opacity 0.15s ease,
+    transform 0.15s ease;
+  z-index: 10;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+}
+
+.chapter-segment:hover .chapter-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+/* На мобильных tooltip может мешать — скрываем */
+@media (max-width: 900px) {
+  .chapter-tooltip {
+    display: none;
+  }
+
+  .chapter-segment {
+    border-right-width: 1px;
+  }
 }
 
 @media (max-width: 1200px) {
