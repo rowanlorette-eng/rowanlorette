@@ -17,6 +17,7 @@ import {
   setChaptersVisibility,
   initTimelineTooltip,
   updateThumbPosition,
+  getCurrentChapter,
 } from "./modules/watch/chapters.js";
 const params = new URLSearchParams(location.search);
 let id = params.get("v");
@@ -40,6 +41,7 @@ const seek = document.getElementById("seek");
 const volume = document.getElementById("volume");
 const volumeIcon = document.getElementById("volumeIcon");
 const time = document.getElementById("time");
+const currentChapterEl = document.getElementById("currentChapter");
 const statusEl = document.getElementById("status");
 const overlay = document.getElementById("overlay");
 const bigPlay = document.getElementById("bigPlay");
@@ -686,6 +688,21 @@ function renderProgress() {
 
   if (time) {
     time.innerText = `${fmt(current)} / ${fmt(duration)}`;
+  }
+
+  // ============================================================
+  // Обновляем название текущего трека
+  // ============================================================
+  if (currentChapterEl) {
+    const chapter = getCurrentChapter();
+
+    if (chapter) {
+      currentChapterEl.textContent = "• " + chapter.title;
+      currentChapterEl.title = chapter.title; // tooltip при наведении
+    } else {
+      currentChapterEl.textContent = "";
+      currentChapterEl.title = "";
+    }
   }
 }
 

@@ -974,6 +974,39 @@ video {
   overflow: hidden;
 }
 
+/* ===== CURRENT CHAPTER TITLE ===== */
+
+.current-chapter {
+  display: inline-block;
+  margin-left: 8px;
+  font-size: 12px;
+  color: #bfbfbf;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+  vertical-align: middle;
+  transition: color 0.2s ease;
+}
+
+.current-chapter:hover {
+  color: #fff;
+}
+
+/* На мобильных — скрываем, чтобы не мешало */
+@media (max-width: 900px) {
+  .current-chapter {
+    display: none;
+  }
+}
+
+/* На средних экранах — короче */
+@media (max-width: 1200px) {
+  .current-chapter {
+    max-width: 200px;
+  }
+}
+
 /* На мобильных tooltip может мешать — скрываем */
 @media (max-width: 900px) {
   .chapter-tooltip {

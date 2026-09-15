@@ -39,13 +39,13 @@
             <div id="buffer" class="buffer"></div>
 
             <input
-                    id="seek"
-                    class="seek"
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="0.1"
-                    value="0"
+              id="seek"
+              class="seek"
+              type="range"
+              min="0"
+              max="100"
+              step="0.1"
+              value="0"
             />
           </div>
 
@@ -87,6 +87,7 @@
               </button>
 
               <span id="time" class="time">00:00 / 00:00</span>
+              <span id="currentChapter" class="current-chapter"></span>
             </div>
 
             <div class="controls-right">
@@ -106,31 +107,27 @@
             <!-- REPEAT -->
             <div class="settings-item" id="repeatBtn" data-action="repeat">
               <img
-                      id="repeatIcon"
-                      src="/icons/repeatoff.png"
-                      class="icon-btn"
-                      alt="repeat"
+                id="repeatIcon"
+                src="/icons/repeatoff.png"
+                class="icon-btn"
+                alt="repeat"
               />
               <span>Повтор</span>
             </div>
 
             <div class="settings-item" id="autoplayBtn" data-action="autoplay">
               <img
-                      id="autoplayIcon"
-                      src="/icons/toggleoff.png"
-                      class="icon-btn"
-                      alt="autoplay"
+                id="autoplayIcon"
+                src="/icons/toggleoff.png"
+                class="icon-btn"
+                alt="autoplay"
               />
               <span>Автовоспроизведение</span>
             </div>
 
             <!-- SPEED -->
             <div class="settings-item" id="speedBtn">
-              <img
-                      src="/icons/speed.png"
-                      class="icon-btn"
-                      alt="settings"
-              />
+              <img src="/icons/speed.png" class="icon-btn" alt="settings" />
               <span>Скорость</span>
               <span class="speed-label">1×</span>
               <span class="arrow">›</span>
@@ -138,34 +135,26 @@
 
             <div class="settings-submenu" id="speedMenu">
               <div class="speed-controls">
-
                 <span class="speed-min">0.25×</span>
 
                 <input
-                        id="speedRange"
-                        class="speed-range"
-                        type="range"
-                        min="0.25"
-                        max="2"
-                        step="0.25"
-                        value="1"
+                  id="speedRange"
+                  class="speed-range"
+                  type="range"
+                  min="0.25"
+                  max="2"
+                  step="0.25"
+                  value="1"
                 />
 
                 <span class="speed-max">2×</span>
-
               </div>
 
-              <div class="speed-current" id="speedCurrent">
-                1×
-              </div>
+              <div class="speed-current" id="speedCurrent">1×</div>
             </div>
 
             <div class="settings-item" id="qualityBtn">
-              <img
-                      src="/icons/equalizer.png"
-                      class="icon-btn"
-                      alt="settings"
-              />
+              <img src="/icons/equalizer.png" class="icon-btn" alt="settings" />
               <span>Качество</span>
               <span class="quality-label"></span>
               <span class="arrow">›</span>
