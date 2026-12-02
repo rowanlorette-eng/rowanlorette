@@ -1029,7 +1029,7 @@ video {
   }
 }
 
-/* MOBILE */
+/* MOBILE / TABLET (от 501px до 900px) */
 @media (max-width: 900px) {
   .title {
     font-size: 16px;
@@ -1048,15 +1048,19 @@ video {
   }
 
   .settings-quality {
-    padding: 5px 14px 5px 40px; /* верх/право/низ/лево — левый оставляем 40px для галочки */
+    padding: 5px 14px 5px 40px;
     display: flex;
     align-items: center;
     gap: 10px;
     cursor: pointer;
-    position: relative; /* важно для ::before */
+    position: relative;
   }
 
+  /* === СЕТКА В 2 КОЛОНКИ === */
   .list {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px; /* Расстояние между карточками */
     max-width: 100%;
     height: auto;
     overflow: visible;
@@ -1065,14 +1069,50 @@ video {
   }
 
   .item {
-    flex-direction: column;
+    display: flex;
+    flex-direction: column; /* Обложка сверху, текст снизу */
     align-items: flex-start;
+    margin-bottom: 0; /* Убираем нижний отступ, так как сетка использует gap */
+    padding: 8px; /* Чуть уменьшаем внутренний отступ для компактности */
+    height: 100%;
   }
 
   .thumb {
     max-width: none;
     width: 100%;
-    height: 180px;
+    height: auto;
+    aspect-ratio: 16 / 9; /* Идеальные пропорции обложки */
+    border-radius: 8px;
+  }
+
+  .itemTitle {
+    font-size: 13px; /* Уменьшаем шрифт для компактных карточек */
+    line-height: 1.3;
+    margin-top: 8px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .itemStatus {
+    font-size: 11px; /* Меньше шрифт статуса */
+    margin-top: 4px;
+  }
+}
+
+/* УЗКИЕ СМАРТФОНЫ (до 500px) */
+@media (max-width: 500px) {
+  .list {
+    grid-template-columns: 1fr; /* Возвращаем 1 колонку */
+  }
+
+  .itemTitle {
+    font-size: 14px; /* Немного увеличиваем шрифт для 1 колонки */
+  }
+
+  .thumb {
+    height: auto; /* Позволяем aspect-ratio работать */
   }
 }
 
