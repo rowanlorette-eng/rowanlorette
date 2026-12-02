@@ -23,6 +23,7 @@ type Video struct {
 	Width        int
 	Height       int
 	AllQualities bool
+	HLSFormat    string
 }
 
 // Инициализация базы
@@ -47,12 +48,18 @@ func Init(storagePath string) (*Storage, error) {
 	created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 	width INTEGER DEFAULT 0,
 	height INTEGER DEFAULT 0,
-	all_qualities INTEGER DEFAULT 0
+	all_qualities INTEGER DEFAULT 0,
+	hls_format TEXT DEFAULT 'ts'
 	)`); err != nil {
 		return nil, fmt.Errorf("init: failed to create videos table in sqlite database at %s: %w", storagePath, err)
 	}
 
 	return &Storage{DB: db}, nil
+}
+
+func (s *Storage) SetVideoHLSFormat(id, format string) error {
+	_, err := s.DB.Exec("UPDATE videos SET hls_format = ? WHERE id = ?", format, id)
+	return err
 }
 
 // Метод для получения списка видео
@@ -100,9 +107,21 @@ func (s *Storage) GetVideo(id string) (*Video, error) {
 	var desc sql.NullString
 	var stage sql.NullString
 	var thumb sql.NullString
+	var hlsFormat sql.NullString
+	var allQual sql.NullInt64
 
 	row := s.DB.QueryRow(`
-		SELECT title, status, thumbnail, description, progress, stage, all_qualities
+		SELECT
+			title,
+			status,
+			thumbnail,
+			description,
+			progress,
+			stage,
+			width,
+			height,
+			all_qualities,
+			hls_format
 		FROM videos
 		WHERE id = ?
 	`, id)
@@ -110,15 +129,27 @@ func (s *Storage) GetVideo(id string) (*Video, error) {
 	var v Video
 	v.ID = id
 
-	var allQual sql.NullInt64
+	err := row.Scan(
+		&v.Title,
+		&v.Status,
+		&thumb,
+		&desc,
+		&v.Progress,
+		&stage,
+		&v.Width,
+		&v.Height,
+		&allQual,
+		&hlsFormat,
+	)
 
-	err := row.Scan(&v.Title, &v.Status, &thumb, &desc, &v.Progress, &stage, &allQual)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
+
 		return nil, fmt.Errorf("GetVideo scan failed: %w", err)
 	}
+
 	if allQual.Valid && allQual.Int64 == 1 {
 		v.AllQualities = true
 	}
@@ -133,6 +164,12 @@ func (s *Storage) GetVideo(id string) (*Video, error) {
 
 	if stage.Valid {
 		v.Stage = stage.String
+	}
+
+	if hlsFormat.Valid {
+		v.HLSFormat = hlsFormat.String
+	} else {
+		v.HLSFormat = "ts"
 	}
 
 	return &v, nil

@@ -12,17 +12,29 @@ const SETTINGS = {
   playerVolume: "playerVolume",
 };
 
+const savedPlaybackSpeed = parseFloat(
+    localStorage.getItem("playbackSpeed"),
+);
+
 // --- Состояние ---
 let state = {
   hlsInstance: null,
   savedQualityValue:
     parseInt(localStorage.getItem(SETTINGS.qualityPosition)) || 1080,
   savedQualityIndex: 0,
+  speed:
+      Number.isFinite(savedPlaybackSpeed) &&
+      savedPlaybackSpeed >= 0.25 &&
+      savedPlaybackSpeed <= 2
+          ? savedPlaybackSpeed
+          : 1,
   autoplayEnabled: localStorage.getItem(SETTINGS.autoplayEnabled) === "1",
   repeatEnabled: localStorage.getItem(SETTINGS.repeatEnabled) === "1",
   player: null,
   qualityMenu: null,
   qualityBtn: null,
+  speedMenu: null,
+  speedBtn: null,
   settingsMenu: null,
   settingsBtn: null,
   audioSettingsBtn: null,
@@ -49,6 +61,80 @@ let state = {
  */
 function isMobileDevice() {
   return window.innerWidth <= 900;
+}
+
+function formatPlaybackSpeed(speed) {
+  return `${Number(speed).toFixed(2).replace(/\.00$/, "")}×`;
+}
+
+function applyPlaybackSpeed() {
+  if (!state.player) return;
+
+  state.player.playbackRate = state.speed;
+}
+
+function updatePlaybackSpeedUI() {
+  const speedBtn = state.settingsMenu?.querySelector("#speedBtn");
+  const speedLabel = state.settingsMenu?.querySelector(".speed-label");
+  const speedCurrent = state.settingsMenu?.querySelector("#speedCurrent");
+  const speedRange = state.settingsMenu?.querySelector("#speedRange");
+
+  const formattedSpeed = formatPlaybackSpeed(state.speed);
+
+  if (speedLabel) {
+    speedLabel.textContent = formattedSpeed;
+  }
+
+  if (speedCurrent) {
+    speedCurrent.textContent = formattedSpeed;
+  }
+
+  if (speedRange) {
+    speedRange.value = state.speed;
+  }
+
+  // Небольшая подсветка самой кнопки при нестандартной скорости.
+  if (speedBtn) {
+    speedBtn.classList.toggle("speed-active", state.speed !== 1);
+  }
+}
+
+function setPlaybackSpeed(speed) {
+  const value = Number(speed);
+
+  if (!Number.isFinite(value)) return;
+
+  const clampedSpeed = Math.min(2, Math.max(0.25, value));
+
+  state.speed = clampedSpeed;
+
+  applyPlaybackSpeed();
+
+  localStorage.setItem("playbackSpeed", String(clampedSpeed));
+
+  updatePlaybackSpeedUI();
+}
+
+function toggleSpeedMenu() {
+  if (!state.speedMenu) return;
+
+  const isVisible = state.speedMenu.classList.contains("active");
+
+  // Если открываем скорость — закрываем качество.
+  if (!isVisible && state.qualityMenu) {
+    state.qualityMenu.style.display = "none";
+    state.qualityMenu.classList.remove("active");
+  }
+
+  if (isVisible) {
+    state.speedMenu.style.display = "none";
+    state.speedMenu.classList.remove("active");
+  } else {
+    state.speedMenu.style.display = "flex";
+    state.speedMenu.classList.add("active");
+  }
+
+  updatePlaybackSpeedUI();
 }
 
 /**
@@ -80,6 +166,8 @@ export function initSettings(
   state.player = playerElement;
   state.qualityMenu = qualityMenuElement;
   state.qualityBtn = qualityBtnElement;
+  state.speedMenu = document.getElementById("speedMenu");
+  state.speedBtn = document.getElementById("speedBtn");
   state.settingsMenu = settingsMenuElement;
   state.settingsBtn = settingsBtnElement;
   state.audioSettingsBtn = audioSettingsBtnElement;
@@ -91,6 +179,9 @@ export function initSettings(
 
   // Заменяем setupSwipeToClose на setupBottomSheet
   setupBottomSheet();
+
+  applyPlaybackSpeed();
+  updatePlaybackSpeedUI();
 
   return {
     autoplayEnabled: state.autoplayEnabled,
@@ -144,20 +235,33 @@ function handleResize() {
 }
 
 /**
- * Находит лучший индекс качества на основе сохраненного значения
+ * Находит лучший индекс качества на основе сохраненного значения.
+ *
+ * Логика:
+ * - если доступно качество <= сохраненного — выбираем максимально близкое;
+ * - если все доступные качества выше сохраненного — выбираем самое низкое
+ *   из доступных;
+ * - возвращаем именно оригинальный индекс уровня HLS.js.
  */
 function findBestQualityIndex(levels) {
   if (!levels || levels.length === 0) return 0;
 
   const savedValue = state.savedQualityValue || 1080;
+
   let bestIndex = 0;
   let bestDiff = Infinity;
 
-  // Ищем качество, максимально близкое к сохраненному, но не выше
+  // Ищем максимально близкое качество, но не выше сохраненного.
   for (let i = 0; i < levels.length; i++) {
-    const height = levels[i].height;
+    const height = Number(levels[i].height);
+
+    if (!Number.isFinite(height)) {
+      continue;
+    }
+
     if (height <= savedValue) {
       const diff = savedValue - height;
+
       if (diff < bestDiff) {
         bestDiff = diff;
         bestIndex = i;
@@ -165,47 +269,76 @@ function findBestQualityIndex(levels) {
     }
   }
 
-  // Если не нашли подходящее (все качества выше сохраненного),
-  // берем минимальное доступное
+  // Если все доступные качества выше сохраненного,
+  // выбираем самое низкое доступное качество.
   if (bestDiff === Infinity) {
-    bestIndex = 0;
+    let minHeight = Infinity;
+    let minIndex = 0;
+
+    for (let i = 0; i < levels.length; i++) {
+      const height = Number(levels[i].height);
+
+      if (!Number.isFinite(height)) {
+        continue;
+      }
+
+      if (height < minHeight) {
+        minHeight = height;
+        minIndex = i;
+      }
+    }
+
+    bestIndex = minIndex;
   }
 
   return bestIndex;
 }
-
-/**
- * Установка HLS инстанса для управления качеством
- */
 /**
  * Установка HLS инстанса для управления качеством
  */
 export function setHlsInstance(hlsInstance) {
   state.hlsInstance = hlsInstance;
 
-  // --- ДОБАВЛЕНО: Слушаем событие переключения качества ---
   if (hlsInstance) {
+    // Слушаем событие переключения качества.
     hlsInstance.on(Hls.Events.LEVEL_SWITCHED, (event, data) => {
       const level = data.level;
+
       if (level !== undefined && level >= 0) {
+        // level — это оригинальный индекс HLS.js.
         state.savedQualityIndex = level;
+
         updateCurrentQualityDisplay(level);
 
-        // Обновляем активный элемент в меню качества
+        // Обновляем активный элемент меню качества.
         if (state.qualityMenu) {
-          const items = state.qualityMenu.querySelectorAll(".settings-quality");
-          items.forEach((i) => i.classList.remove("active"));
-          if (items[level]) items[level].classList.add("active");
+          const items =
+              state.qualityMenu.querySelectorAll(".settings-quality");
+
+          items.forEach((item) => {
+            item.classList.remove("active");
+          });
+
+          // Ищем элемент по data-quality,
+          // где хранится оригинальный индекс HLS.js.
+          const activeItem = [...items].find(
+              (item) => Number(item.dataset.quality) === level
+          );
+
+          if (activeItem) {
+            activeItem.classList.add("active");
+          }
         }
       }
     });
   }
-  // --- КОНЕЦ ДОБАВЛЕННОГО БЛОКА ---
 
-  // Обновляем отображение качества после установки hlsInstance
+  // Обновляем отображение качества после установки hlsInstance.
   if (hlsInstance && hlsInstance.levels) {
     const targetIndex = findBestQualityIndex(hlsInstance.levels);
+
     state.savedQualityIndex = targetIndex;
+
     setTimeout(() => {
       updateCurrentQualityDisplay(targetIndex);
     }, 50);
@@ -229,39 +362,77 @@ export function populateQualityMenu(levels) {
   const qualityMenu = state.qualityMenu;
   qualityMenu.innerHTML = "";
 
-  // Строим меню качества
-  levels.forEach((level, idx) => {
+  // Создаем отдельное представление уровней для UI.
+  //
+  // ВАЖНО:
+  // originalIndex — настоящий индекс уровня внутри hlsInstance.levels.
+  //
+  // Мы НЕ изменяем исходный массив levels и НЕ меняем индексы HLS.js.
+  const sortedLevels = levels
+      .map((level, originalIndex) => ({
+        level,
+        originalIndex,
+      }))
+      .sort((a, b) => {
+        const heightA = Number(a.level.height);
+        const heightB = Number(b.level.height);
+
+        return heightB - heightA;
+      });
+
+  // Строим меню от лучшего качества к худшему.
+  sortedLevels.forEach(({ level, originalIndex }) => {
     const item = document.createElement("div");
+
     item.className = "settings-quality";
-    item.dataset.quality = idx;
+
+    // Сохраняем оригинальный индекс HLS.js.
+    // Именно этот индекс потом используется в currentLevel.
+    item.dataset.quality = originalIndex;
+
     item.textContent = level.height + "p";
+
     qualityMenu.appendChild(item);
   });
 
   // Находим подходящий индекс качества
+  // в оригинальном массиве hlsInstance.levels.
   const targetIndex = findBestQualityIndex(levels);
+
   state.savedQualityIndex = targetIndex;
 
-  // Устанавливаем качество
+  // Устанавливаем качество.
   if (state.hlsInstance.currentLevel !== undefined) {
     state.hlsInstance.currentLevel = targetIndex;
   }
 
   setTimeout(() => {
     const items = qualityMenu.querySelectorAll(".settings-quality");
-    items.forEach((i) => i.classList.remove("active"));
-    if (items[targetIndex]) items[targetIndex].classList.add("active");
 
-    // Обновляем отображение текущего качества
+    items.forEach((item) => {
+      item.classList.remove("active");
+    });
+
+    // Ищем активный пункт по ОРИГИНАЛЬНОМУ индексу HLS.js,
+    // а не по позиции элемента в DOM.
+    const activeItem = [...items].find(
+        (item) => Number(item.dataset.quality) === targetIndex
+    );
+
+    if (activeItem) {
+      activeItem.classList.add("active");
+    }
+
+    // Обновляем отображение текущего качества.
     updateCurrentQualityDisplay(targetIndex);
   }, 0);
 }
 
 export function refreshQualityDisplay() {
   if (
-    !state.hlsInstance ||
-    !state.hlsInstance.levels ||
-    state.hlsInstance.levels.length === 0
+      !state.hlsInstance ||
+      !state.hlsInstance.levels ||
+      state.hlsInstance.levels.length === 0
   ) {
     // Если HLS еще не загружен, пробуем позже
     setTimeout(() => {
@@ -271,7 +442,10 @@ export function refreshQualityDisplay() {
   }
 
   const levels = state.hlsInstance.levels;
+
+  // Ищем нужный уровень в оригинальном массиве HLS.js.
   const targetIndex = findBestQualityIndex(levels);
+
   state.savedQualityIndex = targetIndex;
 
   if (state.hlsInstance.currentLevel !== undefined) {
@@ -280,13 +454,26 @@ export function refreshQualityDisplay() {
 
   updateCurrentQualityDisplay(targetIndex);
 
-  // --- ДОБАВЛЕНО: Обновляем активный элемент в меню качества ---
+  // Обновляем активный элемент меню качества.
   if (state.qualityMenu) {
-    const items = state.qualityMenu.querySelectorAll(".settings-quality");
-    items.forEach((i) => i.classList.remove("active"));
-    if (items[targetIndex]) items[targetIndex].classList.add("active");
+    const items =
+        state.qualityMenu.querySelectorAll(".settings-quality");
+
+    items.forEach((item) => {
+      item.classList.remove("active");
+    });
+
+    // ВАЖНО:
+    // targetIndex — это индекс HLS.js,
+    // а не позиция элемента в отсортированном DOM.
+    const activeItem = [...items].find(
+        (item) => Number(item.dataset.quality) === targetIndex
+    );
+
+    if (activeItem) {
+      activeItem.classList.add("active");
+    }
   }
-  // --- КОНЕЦ ДОБАВЛЕННОГО БЛОКА ---
 }
 /**
  * Обновление отображения текущего качества
@@ -428,6 +615,7 @@ export function getSettings() {
     autoplayEnabled: state.autoplayEnabled,
     repeatEnabled: state.repeatEnabled,
     qualityPosition: state.savedQualityIndex,
+    speed: state.speed,
   };
 }
 
@@ -457,6 +645,11 @@ function openSettingsMenu() {
       state.qualityMenu.classList.remove("active");
     }
 
+    if (state.speedMenu) {
+      state.speedMenu.style.display = "none";
+      state.speedMenu.classList.remove("active");
+    }
+
     menu.classList.add("open");
     menu.style.transform = "";
     menu.style.transition = "";
@@ -478,6 +671,11 @@ function openSettingsMenu() {
     if (state.qualityMenu) {
       state.qualityMenu.style.display = "none";
       state.qualityMenu.classList.remove("active");
+    }
+
+    if (state.speedMenu) {
+      state.speedMenu.style.display = "none";
+      state.speedMenu.classList.remove("active");
     }
 
     menu.classList.add("open");
@@ -509,6 +707,11 @@ function closeAllMenus() {
   if (state.qualityMenu) {
     state.qualityMenu.style.display = "none";
     state.qualityMenu.classList.remove("active");
+  }
+
+  if (state.speedMenu) {
+    state.speedMenu.style.display = "none";
+    state.speedMenu.classList.remove("active");
   }
 
   if (state.settingsMenu) {
@@ -710,6 +913,27 @@ function toggleSettingsMenu() {
  * Настройка обработчиков событий
  */
 function setupEventListeners() {
+  // --- Клик по кнопке скорости ---
+  if (state.speedBtn) {
+    state.speedBtn.onclick = (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+
+      toggleSpeedMenu();
+    };
+  }
+
+// --- Изменение скорости через ползунок ---
+  if (state.speedMenu) {
+    const speedRange = state.speedMenu.querySelector("#speedRange");
+
+    if (speedRange) {
+      speedRange.addEventListener("input", (e) => {
+        setPlaybackSpeed(e.target.value);
+      });
+    }
+  }
+
   // --- Клик по кнопке настроек ---
   if (state.settingsBtn) {
     state.settingsBtn.onclick = (e) => {
@@ -757,11 +981,17 @@ function setupEventListeners() {
         state.qualityMenu.style.maxHeight = "";
         state.qualityMenu.style.overflowY = "";
       } else {
-        // Открываем меню качества
+        // Закрываем меню скорости.
+        if (state.speedMenu) {
+          state.speedMenu.style.display = "none";
+          state.speedMenu.classList.remove("active");
+        }
+
+        // Открываем меню качества.
         state.qualityMenu.style.display = "flex";
         state.qualityMenu.classList.add("active");
 
-        // На мобилке скроллим к меню качества
+        // На мобилке скроллим к меню качества.
         if (isMobileDevice()) {
           setTimeout(() => {
             if (state.qualityMenu) {

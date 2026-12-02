@@ -8,7 +8,17 @@ import {
   getSettings,
   refreshQualityDisplay,
 } from "./modules/watch/settings.js";
-
+import {
+  parseChapters,
+  initChapters,
+  buildChapters,
+  updateChaptersProgress,
+  resetChapters,
+  setChaptersVisibility,
+  initTimelineTooltip,
+  updateThumbPosition,
+  getCurrentChapter,
+} from "./modules/watch/chapters.js";
 const params = new URLSearchParams(location.search);
 let id = params.get("v");
 
@@ -31,6 +41,7 @@ const seek = document.getElementById("seek");
 const volume = document.getElementById("volume");
 const volumeIcon = document.getElementById("volumeIcon");
 const time = document.getElementById("time");
+const currentChapterEl = document.getElementById("currentChapter");
 const statusEl = document.getElementById("status");
 const overlay = document.getElementById("overlay");
 const bigPlay = document.getElementById("bigPlay");
@@ -119,6 +130,8 @@ let savedVolume = localStorage.getItem("playerVolume");
 let lastVolume = savedVolume !== null ? Number(savedVolume) : 1;
 const AUTO_HIDE_MS = 3000;
 let hideTimer = null;
+let isProgressHovered = false; // мышь наведена на прогресс-бар
+let isProgressDragging = false; // идёт перетаскивание (мышь/палец)
 
 const nextVideoBtn = document.getElementById("nextVideoBtn");
 
@@ -301,6 +314,57 @@ async function load() {
   document.title = (videoData.title || "") + " - Umbrella Play";
   updateDescription(videoData.description);
 
+  // 🔴 СБРАСЫВАЕМ ИСТОЧНИК ДО ПАРСИНГА ГЛАВ
+  if (hlsInstance) {
+    try {
+      hlsInstance.destroy();
+    } catch (e) {}
+    hlsInstance = null;
+  }
+  player.src = "";
+  audioPlayer.src = "";
+
+  // --- Парсинг и построение глав ---
+  resetChapters();
+
+  const chapters = parseChapters(videoData.description);
+
+  if (chapters.length > 0) {
+    // Флаг: ждём именно новый loadedmetadata
+    let chaptersBuilt = false;
+
+    const buildOnMetadata = () => {
+      // Защита от двойного вызова
+      if (chaptersBuilt) return;
+
+      const dur = player.duration;
+      if (!dur || !isFinite(dur) || dur <= 0) return;
+
+      // Дополнительная проверка: duration должна быть "свежей"
+      // Если видео новое, duration будет отличаться от старой.
+      // Просто строим — но только один раз.
+      chaptersBuilt = true;
+      buildChapters(chapters, dur);
+
+      // Отписываемся от всех событий
+      player.removeEventListener("loadedmetadata", buildOnMetadata);
+      player.removeEventListener("durationchange", buildOnMetadata);
+      player.removeEventListener("canplay", buildOnMetadata);
+    };
+
+    // Всегда ждём loadedmetadata для НОВОГО источника
+    player.addEventListener("loadedmetadata", buildOnMetadata);
+    player.addEventListener("durationchange", buildOnMetadata);
+    player.addEventListener("canplay", buildOnMetadata);
+
+    // Страховка: если через 5 секунд так и не сработало — пробуем
+    setTimeout(() => {
+      if (!chaptersBuilt) {
+        buildOnMetadata();
+      }
+    }, 5000);
+  }
+
   if (videoData.status === "processing") {
     statusEl.innerText = "Видео обрабатывается...";
     setTimeout(load, 1500);
@@ -312,19 +376,13 @@ async function load() {
     return;
   }
 
+  player.poster = videoData.thumbnail || "";
+
   let streamURL = videoData.stream_url;
   if (!streamURL.endsWith(".m3u8")) {
     streamURL = streamURL.replace(/\/+$/, "") + "/index.m3u8";
   }
 
-  if (hlsInstance) {
-    try {
-      hlsInstance.destroy();
-    } catch (e) {}
-    hlsInstance = null;
-  }
-  player.src = "";
-  audioPlayer.src = "";
   showLoader();
 
   if (Hls.isSupported()) {
@@ -496,18 +554,28 @@ function showControls() {
   seek.style.transform = "translateY(0)";
   buffer.style.opacity = "1";
   buffer.style.transform = "translateY(0)";
+  setChaptersVisibility(true);
 
-  if (settingsMenu.classList.contains("open")) {
+  // На мобильном settingsMenu — отдельный Bottom Sheet.
+  // Его transform/opacity полностью контролирует settings.js.
+  if (window.innerWidth > 900 && settingsMenu.classList.contains("open")) {
     settingsMenu.style.opacity = "1";
     settingsMenu.style.transform = "translateY(0)";
     settingsMenu.style.pointerEvents = "auto";
   }
 
   if (hideTimer) clearTimeout(hideTimer);
-  hideTimer = setTimeout(hideControls, AUTO_HIDE_MS);
+  hideTimer = null;
+  // Запускаем таймаут только если не взаимодействуем с прогресс-баром
+  if (!isProgressHovered && !isProgressDragging) {
+    hideTimer = setTimeout(hideControls, AUTO_HIDE_MS);
+  }
 }
 
 function hideControls() {
+  // Не скрываем панель, пока пользователь взаимодействует с прогресс-баром
+  if (isProgressHovered || isProgressDragging) return;
+
   controls.style.opacity = "0";
   controls.style.transform = "translateY(20px)";
   seek.style.opacity = "0";
@@ -515,12 +583,58 @@ function hideControls() {
   buffer.style.opacity = "0";
   buffer.style.transform = "translateY(20px)";
 
-  if (settingsMenu.classList.contains("open")) {
+  setChaptersVisibility(false);
+
+  // На мобильном Bottom Sheet вообще не трогаем.
+  if (window.innerWidth > 900 && settingsMenu.classList.contains("open")) {
     settingsMenu.style.opacity = "0";
     settingsMenu.style.transform = "translateY(20px)";
     settingsMenu.style.pointerEvents = "none";
   }
 }
+
+// ============================================================
+// === ПАУЗА АВТОСКРЫТИЯ ПРИ ВЗАИМОДЕЙСТВИИ С ПРОГРЕСС-БАРОМ ===
+// ============================================================
+
+// Наведение мыши (десктоп): пока курсор на прогресс-баре — таймер стоит
+seek.addEventListener("pointerenter", (e) => {
+  if (e.pointerType !== "mouse") return;
+  isProgressHovered = true;
+  if (hideTimer) {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+});
+
+seek.addEventListener("pointerleave", (e) => {
+  if (e.pointerType !== "mouse") return;
+  isProgressHovered = false;
+  if (!isProgressDragging) showControls(); // перезапустит таймаут
+});
+
+// Перетаскивание (мышь или палец)
+seek.addEventListener("pointerdown", () => {
+  isProgressDragging = true;
+  if (hideTimer) {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+});
+
+// pointerup/cancel ловим на document,
+// чтобы отловить даже если палец/курсор ушёл с полосы
+document.addEventListener("pointerup", () => {
+  if (!isProgressDragging) return;
+  isProgressDragging = false;
+  if (!isProgressHovered) showControls();
+});
+
+document.addEventListener("pointercancel", () => {
+  if (!isProgressDragging) return;
+  isProgressDragging = false;
+  if (!isProgressHovered) showControls();
+});
 
 // --- PLAY/PAUSE (unchanged) ---
 const playPauseIcon = document.getElementById("playPauseIcon");
@@ -594,28 +708,100 @@ bigPlay.onclick = () => {
   showControls();
 };
 
-player.ontimeupdate = () => {
+let rafId = null;
+
+function renderProgress() {
   const current = player.currentTime;
   const duration = player.duration || 0;
-  seek.value = duration ? (current / duration) * 100 : 0;
 
+  if (!duration || !isFinite(duration)) return;
+
+  // Обновляем seek
+  seek.value = (current / duration) * 100;
+
+  // Обновляем главы (если есть)
+  updateChaptersProgress(current);
+
+  // Обновляем положение thumb — ВСЕГДА
+  updateThumbPosition(current, duration);
+
+  // Обновляем текст времени
   const fmt = (t) => {
     const h = Math.floor(t / 3600);
     const m = Math.floor((t % 3600) / 60);
     const s = Math.floor(t % 60);
     if (h > 0) {
-      return `${h}:${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+      return `${h}:${m.toString().padStart(2, "0")}:${s
+        .toString()
+        .padStart(2, "0")}`;
     }
     return `${m}:${s.toString().padStart(2, "0")}`;
   };
 
-  time.innerText = `${fmt(current)} / ${fmt(duration)}`;
-};
+  if (time) {
+    time.innerText = `${fmt(current)} / ${fmt(duration)}`;
+  }
 
+  // ============================================================
+  // Обновляем название текущего трека
+  // ============================================================
+  if (currentChapterEl) {
+    const chapter = getCurrentChapter();
+
+    if (chapter) {
+      currentChapterEl.textContent = "• " + chapter.title;
+      currentChapterEl.title = chapter.title; // tooltip при наведении
+    } else {
+      currentChapterEl.textContent = "";
+      currentChapterEl.title = "";
+    }
+  }
+}
+
+function startProgressLoop() {
+  if (rafId) return;
+  const loop = () => {
+    renderProgress();
+    rafId = requestAnimationFrame(loop);
+  };
+  rafId = requestAnimationFrame(loop);
+}
+
+function stopProgressLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = null;
+  }
+}
+
+// Запускаем цикл при воспроизведении
+player.addEventListener("play", startProgressLoop);
+
+// Останавливаем при паузе + один раз рендерим
+player.addEventListener("pause", () => {
+  stopProgressLoop();
+  renderProgress();
+});
+
+// Обновляем при seek (мгновенно, без ожидания raf)
+player.addEventListener("seeked", renderProgress);
+player.addEventListener("seeking", renderProgress);
+
+// Обновляем при загрузке метаданных
+player.addEventListener("loadedmetadata", renderProgress);
+player.addEventListener("durationchange", renderProgress);
+
+// Обновляем при перетаскивании seek
 seek.oninput = () => {
   const duration = player.duration || 0;
-  player.currentTime = (seek.value / 100) * duration;
+  if (duration && isFinite(duration)) {
+    player.currentTime = (seek.value / 100) * duration;
+    renderProgress();
+  }
 };
+
+// Первичный рендер
+renderProgress();
 
 // --- VOLUME (unchanged) ---
 volume.oninput = () => {
@@ -825,6 +1011,10 @@ videoWrapper.addEventListener("touchend", (e) => {
     lastTapTime = now;
   }
 });
+
+// --- Инициализация глав на таймлайне ---
+initChapters(seek);
+initTimelineTooltip(seek, player);
 
 // --- START ---
 showControls();

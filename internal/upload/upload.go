@@ -18,15 +18,16 @@ import (
 	"github.com/google/uuid"
 )
 
-// ===== КАЧЕСТВА =====
-
 var VIDEOPATH = config.CFG.VideosPath
 var STATICPATH = config.CFG.StaticPath
 var MODE = config.CFG.FFmpegProfile
 var FFMPATH = config.CFG.FFmpegPATH
+var ENVIROMENT = config.CFG.Env
 
 func init() {
 	mime.AddExtensionType(".m3u8", "application/vnd.apple.mpegurl")
+	mime.AddExtensionType(".mp4", "video/mp4")
+	mime.AddExtensionType(".m4s", "video/iso.segment")
 	mime.AddExtensionType(".ts", "video/mp2t")
 }
 
@@ -79,44 +80,61 @@ var ffmpegVideoArgs = map[string][]string{
 	"cpu": {
 		"-c:v", "libx264",
 		"-preset", "slow",
-		"-crf", "18",
-		"-maxrate", "20M",
-		"-bufsize", "40M",
+		"-pix_fmt", "yuv420p",
 	},
 
-	// === Intel iGPU (QSV) ===
-	// HW-декодер убран, остаются только кодек и output options
+	// === Intel QSV ===
 	"intel": {
 		"-c:v", "h264_qsv",
+		"-preset", "medium",
+		"-pix_fmt", "nv12",
 	},
 
-	// === NVIDIA GPU (NVENC) ===
+	// === NVIDIA NVENC ===
 	"nvidia": {
 		"-c:v", "h264_nvenc",
 		"-preset", "p5",
 		"-rc", "vbr",
-		"-cq", "19",
-		"-b:v", "0",
-		"-maxrate", "25M",
-		"-bufsize", "50M",
+		"-pix_fmt", "yuv420p",
 	},
 
-	// === NVIDIA H.265 / HEVC кодирование через NVENC ===
+	// === NVIDIA HEVC ===
 	"h265_nvenc": {
 		"-c:v", "hevc_nvenc",
 		"-preset", "p4",
 		"-tune", "hq",
+		"-pix_fmt", "yuv420p",
 	},
 
-	// === AMD GPU (Linux VAAPI) ===
+	// === AMD VAAPI ===
 	"amd_vaapi": {
 		"-c:v", "h264_vaapi",
+		"-pix_fmt", "nv12",
 	},
 
-	// === AMD GPU (Windows AMF) ===
+	// === AMD AMF ===
 	"amd_amf": {
 		"-c:v", "h264_amf",
+		"-pix_fmt", "yuv420p",
 	},
+}
+
+func hasAudioStream(input string) (bool, error) {
+	cmd := exec.Command(
+		"ffprobe",
+		"-v", "error",
+		"-select_streams", "a:0",
+		"-show_entries", "stream=index",
+		"-of", "csv=p=0",
+		input,
+	)
+
+	out, err := cmd.Output()
+	if err != nil {
+		return false, err
+	}
+
+	return strings.TrimSpace(string(out)) != "", nil
 }
 
 func selectQualitiesByHeight(h int, all bool) []Quality {
@@ -209,7 +227,9 @@ func getVideoResolution(input string) (width int, height int, err error) {
 		return 0, 0, fmt.Errorf("invalid height '%s': %v", parts[1], err)
 	}
 
-	log.Printf("VIDEO RESOLUTION: %d x %d", w, h)
+	if ENVIROMENT == "dev" {
+		log.Printf("VIDEO RESOLUTION: %d x %d", w, h)
+	}
 
 	return w, h, nil
 }
@@ -368,7 +388,12 @@ func PublishHandler(storage *sqlite.Storage) http.HandlerFunc {
 		}
 
 		dir := filepath.Join(VIDEOPATH, id)
-		input := filepath.Join(dir, "input.mp4")
+
+		input, err := filepath.Abs(filepath.Join(dir, "input.mp4"))
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "cannot resolve input path")
+			return
+		}
 
 		if _, err := os.Stat(input); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "input video not found")
@@ -381,14 +406,48 @@ func PublishHandler(storage *sqlite.Storage) http.HandlerFunc {
 			return
 		}
 
-		// запускаем pipeline
 		// сохраняем в БД
 		if err := storage.SetVideoAllQualities(id, allQualities); err != nil {
 			log.Println("SetVideoAllQualities error:", err)
 		}
 
+		// 👇 НОВЫЙ КОД: получаем запись, чтобы узнать, аудио ли это
+		videoRecord, err := storage.GetVideo(id)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "cannot get video record")
+			return
+		}
+
+		isAudio := videoRecord.Height == 0 // Если height == 0, значит это аудио (мы так сохраняем в UploadFinishHandler)
+
+		if ENVIROMENT == "dev" {
+
+			log.Printf(
+				"AFTER GET VIDEO: id=%s width=%d height=%d",
+				id,
+				videoRecord.Width,
+				videoRecord.Height,
+			)
+
+			if videoRecord.Height <= 0 {
+				log.Printf("ERROR: video %s has invalid height in DB", id)
+			}
+
+			log.Printf(
+				"PUBLISH VIDEO RECORD: id=%s width=%d height=%d status=%s stage=%s all=%v",
+				videoRecord.ID,
+				videoRecord.Width,
+				videoRecord.Height,
+				videoRecord.Status,
+				videoRecord.Stage,
+				videoRecord.AllQualities,
+			)
+
+			log.Printf("PUBLISH TYPE DETECTION: height=%d -> isAudio=%v", videoRecord.Height, isAudio)
+		}
+
 		go func() {
-			err := Transcode(storage, id, input, dir, thumbTime, allQualities)
+			err := Transcode(storage, id, input, dir, thumbTime, allQualities, isAudio)
 			if err != nil {
 				log.Println("TRANSCODE ERROR:", err)
 				storage.SetVideoError(id)
@@ -397,6 +456,23 @@ func PublishHandler(storage *sqlite.Storage) http.HandlerFunc {
 
 		w.Write([]byte("ok"))
 	}
+}
+
+// hasVideoStream проверяет, есть ли в файле видеодорожка.
+func hasVideoStream(input string) (bool, error) {
+	cmd := exec.Command(
+		"ffprobe",
+		"-v", "error",
+		"-select_streams", "v:0",
+		"-show_entries", "stream=index",
+		"-of", "csv=p=0",
+		input,
+	)
+	out, err := cmd.Output()
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(out)) != "", nil
 }
 
 func UploadFinishHandler(storage *sqlite.Storage) http.HandlerFunc {
@@ -461,53 +537,25 @@ func UploadFinishHandler(storage *sqlite.Storage) http.HandlerFunc {
 		}
 		os.RemoveAll(chunks)
 
-		width, height, err := getVideoResolution(input)
-		if err != nil {
-			log.Println("ffprobe resolution error:", err)
-			height = 1080
-			width = 1920
-		}
-
-		if err := storage.SetVideoMeta(req.ID, width, height); err != nil {
-			log.Println("SetVideoMeta error:", err)
-		}
-
-		// --- сохраняем запись в БД ---
-		if err := storage.SetVideoUploaded(req.ID, req.Filename); err != nil {
-			http.Error(w, "db error", 500)
-			return
-		}
-
-		// --- проверяем, аудио или видео ---
+		// --- определяем тип файла ---
 		ext := strings.ToLower(filepath.Ext(req.Filename))
 		isAudio := ext == ".mp3" || ext == ".wav" || ext == ".flac"
 
 		if isAudio {
-			tmpVideo := filepath.Join(dir, "tmp_input.mp4")
-			// Целевой путь, где фронтенд ожидает увидеть обложку
+			// 1) Извлекаем обложку или копируем дефолтную
 			finalCoverPath := filepath.Join(dir, "thumb.jpg")
-
-			// --- пытаемся извлечь обложку из аудио ---
 			extractCmd := exec.Command(FFMPATH, "-y", "-i", input, "-an", "-vcodec", "copy", finalCoverPath)
-
-			// Выполняем команду и проверяем, создался ли файл
 			if err := extractCmd.Run(); err != nil || !fileExists(finalCoverPath) {
 				if err != nil {
 					log.Println("FFmpeg extract error:", err)
 				}
-
-				// Если извлечение не удалось, берем дефолтную обложку
 				defaultSource := getDefaultCover()
-				log.Println("Using default cover from:", defaultSource)
-
 				if !fileExists(defaultSource) {
 					log.Println("Critical: default cover missing at", defaultSource)
 					storage.SetVideoError(req.ID)
 					http.Error(w, "default cover missing", 500)
 					return
 				}
-
-				// КОПИРУЕМ дефолтный файл в папку с видео под именем thumb.jpg
 				if err := copyFile(defaultSource, finalCoverPath); err != nil {
 					log.Println("Error copying default cover:", err)
 					storage.SetVideoError(req.ID)
@@ -516,69 +564,44 @@ func UploadFinishHandler(storage *sqlite.Storage) http.HandlerFunc {
 				}
 			}
 
-			// --- длительность аудио ---
-			duration, err := getAudioDuration(input)
-			if err != nil {
-				duration = 5
+			// 2) Сохраняем в БД нулевое разрешение (аудио)
+			if err := storage.SetVideoMeta(req.ID, 0, 0); err != nil {
+				log.Println("SetVideoMeta error:", err)
 			}
-
-			log.Println("Using cover:", finalCoverPath)
-
-			// Определяем целевое разрешение (можно вынести в константы)
-			targetW := "1024"
-			targetH := "576"
-
-			filterChain := fmt.Sprintf(
-				"scale=%s:%s:force_original_aspect_ratio=decrease,pad=%s:%s:(ow-iw)/2:(oh-ih)/2,format=yuv420p",
-				targetW, targetH, targetW, targetH,
-			)
-
-			// --- создаём видео с одним кадром ---
-			cmd := exec.Command(FFMPATH,
-				"-y",
-				"-loop", "1",
-				"-i", finalCoverPath,
-				"-i", input,
-				"-vf", filterChain,
-				"-c:v", "libx264",
-				"-preset", "veryfast", // ускоряет создание для одного кадра
-				"-t", fmt.Sprintf("%.2f", duration),
-				"-c:a", "copy",
-				"-map_metadata", "1",
-				"-shortest", // гарантирует завершение по самому короткому потоку
-				tmpVideo,
-			)
-
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				log.Println("audio→video failed:", string(out), err)
-				storage.SetVideoError(req.ID)
-				http.Error(w, "audio→video failed", 500)
-				return
-			}
-
-			// --- заменяем оригинальный input.mp4 ---
-			os.Remove(input)
-			if err := os.Rename(tmpVideo, input); err != nil {
-				log.Println("rename tmp_input.mp4 failed:", err)
-				storage.SetVideoError(req.ID)
-				http.Error(w, "rename failed", 500)
-				return
-			}
-
 		} else {
+			// Видео – получаем разрешение
+			width, height, err := getVideoResolution(input)
+			if err != nil {
+				log.Println("ffprobe resolution error:", err)
+				height = 1080
+				width = 1920
+			}
+			if err := storage.SetVideoMeta(req.ID, width, height); err != nil {
+				log.Println("SetVideoMeta error:", err)
+				storage.SetVideoError(req.ID)
+				http.Error(w, "failed to save video metadata", 500)
+				return
+			}
 
+			if ENVIROMENT == "dev" {
+				log.Printf("VIDEO META SAVED: id=%s width=%d height=%d", req.ID, width, height)
+			}
 		}
 
-		// --- обновляем описание асинхронно ---
+		// --- сохраняем запись в БД ---
+		if err := storage.SetVideoUploaded(req.ID, req.Filename); err != nil {
+			http.Error(w, "db error", 500)
+			return
+		}
+
+		// --- асинхронно читаем описание (для всех типов) ---
 		go func() {
-			// --- извлекаем description из исходного аудио ---
 			desc, err := GetVideoDescription(input)
 			if err != nil {
-				log.Println("metadata read error for audio:", err)
+				log.Println("metadata read error:", err)
 			} else if desc != "" {
 				if err := storage.SetVideoDescription(req.ID, desc); err != nil {
-					log.Println("cannot save description for audio:", err)
+					log.Println("cannot save description:", err)
 				}
 			}
 		}()
@@ -620,21 +643,23 @@ func VideoStatusHandler(storage *sqlite.Storage) http.HandlerFunc {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
+
 		if v == nil {
 			writeJSONError(w, http.StatusNotFound, "not found")
 			return
 		}
 
-		// =========================
-		// ВАЖНО: БЕЗ ffprobe в status
-		// =========================
-		// fallback значение (если файл ещё не готов или метаданные не известны)
-		// если видео уже готово — можно попытаться аккуратно определить размер,
-		// но ТОЛЬКО если input существует
-		// --- фикс: учитываем текущую стадию ---
+		// ============================================
+		// Определяем максимальное разрешение
+		// ============================================
+
 		maxHeight := v.Height
 
-		// если уже есть текущая стадия (например "1440")
+		// Stage может содержать числовую стадию:
+		// "4320", "2160", "1440", "1080" и т.д.
+		//
+		// "Audio" намеренно игнорируем, поскольку
+		// Audio не является разрешением.
 		if v.Stage != "" {
 			if h, err := strconv.Atoi(v.Stage); err == nil {
 				if h > maxHeight {
@@ -642,35 +667,51 @@ func VideoStatusHandler(storage *sqlite.Storage) http.HandlerFunc {
 				}
 			}
 		}
-		if maxHeight <= 0 {
-			resp := VideoAPIResponse{
-				Stages:       []StageDTO{},
-				CurrentStage: "",
-				Status:       v.Status,
-				Progress:     v.Progress,
+
+		// ============================================
+		// Формируем pipeline
+		// ============================================
+
+		stages := make([]StageDTO, 0)
+
+		// Audio всегда является первой стадией pipeline.
+		stages = append(stages, StageDTO{
+			ID:    "Audio",
+			Label: "Audio",
+		})
+
+		// Видео-качества добавляем только если
+		// известно исходное разрешение.
+		if maxHeight > 0 {
+
+			qualities := selectQualitiesByHeight(
+				maxHeight,
+				v.AllQualities,
+			)
+
+			for _, q := range qualities {
+				stages = append(stages, StageDTO{
+					ID:    q.ID,
+					Label: q.Label,
+				})
 			}
-
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(resp)
-			return
 		}
-		// генерируем стадии
-		all := v.AllQualities
 
-		qualities := selectQualitiesByHeight(maxHeight, all)
-
-		stages := make([]StageDTO, 0, len(qualities))
-		for _, q := range qualities {
-			stages = append(stages, StageDTO{
-				ID:    q.ID,
-				Label: q.Label,
-			})
-		}
+		// ============================================
+		// Текущая стадия
+		// ============================================
 
 		current := v.Stage
-		if current == "" && len(qualities) > 0 {
-			current = qualities[0].ID
+
+		// Если stage ещё не установлен,
+		// можно считать первой стадией Audio.
+		if current == "" {
+			current = "Audio"
 		}
+
+		// ============================================
+		// Ответ
+		// ============================================
 
 		resp := VideoAPIResponse{
 			Stages:       stages,
@@ -684,181 +725,344 @@ func VideoStatusHandler(storage *sqlite.Storage) http.HandlerFunc {
 	}
 }
 
-func Transcode(storage *sqlite.Storage, id, input, dir, thumbTime string, all bool) error {
-	// --- validate input ---
+func Transcode(storage *sqlite.Storage, id string, input string, dir string, thumbTime string, all bool, isAudio bool) error {
+
+	// ============================================
+	// 1. Делаем все рабочие пути абсолютными
+	// ============================================
+
+	absInput, err := filepath.Abs(input)
+	if err != nil {
+		storage.SetVideoError(id)
+		return fmt.Errorf("cannot resolve input path: %w", err)
+	}
+	input = absInput
+
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		storage.SetVideoError(id)
+		return fmt.Errorf("cannot resolve video directory: %w", err)
+	}
+	dir = absDir
+
+	// ============================================
+	// 2. Проверяем input
+	// ============================================
+
 	if !fileExists(input) {
 		storage.SetVideoError(id)
-		return fmt.Errorf("input file not found")
+		return fmt.Errorf("input file not found: %s", input)
 	}
 
-	// --- normalize thumb time ---
+	if ENVIROMENT == "dev" {
+		log.Println("INPUT:", input)
+		log.Println("VIDEO DIR:", dir)
+	}
+
+	// ============================================
+	// 3. Получаем длительность
+	// ============================================
+
 	duration, err := getVideoDuration(input)
-	if err == nil {
-		if t, err := strconv.ParseFloat(thumbTime, 64); err == nil {
-			if t < 0 {
-				t = 0
-			}
-			if t > duration-1 {
-				t = duration - 1
-			}
-			thumbTime = fmt.Sprintf("%.2f", t)
-		}
+	if err != nil {
+		storage.SetVideoError(id)
+		return fmt.Errorf("failed to get video duration: %w", err)
 	}
 
-	// --- detect video params ---
+	// Нормализуем thumbnail time.
+	if t, err := strconv.ParseFloat(thumbTime, 64); err == nil {
+		if t < 0 {
+			t = 0
+		}
+		if duration > 1 && t > duration-1 {
+			t = duration - 1
+		}
+		thumbTime = fmt.Sprintf("%.2f", t)
+	}
+
+	// ============================================
+	// 4. Если это аудио – только аудио HLS
+	// ============================================
+
+	if isAudio {
+		// --- 4.1 Аудио-HLS ---
+		if err := storage.SetVideoStage(id, "Audio", 10); err != nil {
+			log.Println("SetVideoStage error:", err)
+		}
+		audioDir := filepath.Join(dir, "audio")
+		if err := os.MkdirAll(audioDir, 0755); err != nil {
+			storage.SetVideoError(id)
+			return fmt.Errorf("cannot create audio directory: %w", err)
+		}
+		audioHLSArgs := []string{
+			"-y", "-i", input,
+			"-map", "0:a:0",
+			"-c:a", "aac",
+			"-b:a", "160k",
+			"-ar", "44100",
+			"-ac", "2",
+			"-hls_time", "6",
+			"-hls_playlist_type", "vod",
+			"-hls_segment_type", "fmp4",
+			"-hls_fmp4_init_filename", "init.mp4",
+			"-hls_segment_filename", "seg%03d.m4s",
+			"index.m3u8",
+		}
+		if err := runFFmpeg(audioHLSArgs, audioDir); err != nil {
+			storage.SetVideoError(id)
+			return fmt.Errorf("audio HLS failed: %w", err)
+		}
+
+		// --- 4.2 Мастер-плейлист только для аудио ---
+		masterPath := filepath.Join(dir, "master.m3u8")
+		f, err := os.Create(masterPath)
+		if err != nil {
+			storage.SetVideoError(id)
+			return err
+		}
+		defer f.Close()
+		if _, err := f.WriteString("#EXTM3U\n"); err != nil {
+			return err
+		}
+		if _, err := f.WriteString("#EXT-X-VERSION:7\n"); err != nil {
+			return err
+		}
+		// Добавляем только один аудио-вариант
+		if _, err := f.WriteString("#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS=\"mp4a.40.2\"\n"); err != nil {
+			return err
+		}
+		if _, err := f.WriteString("audio/index.m3u8\n"); err != nil {
+			return err
+		}
+
+		// --- 4.3 Проверяем/копируем обложку (должна быть создана в UploadFinishHandler) ---
+		thumbPath := filepath.Join(dir, "thumb.jpg")
+		if !fileExists(thumbPath) {
+			defaultCover := getDefaultCover()
+			if fileExists(defaultCover) {
+				_ = copyFile(defaultCover, thumbPath)
+			} else {
+				log.Println("Warning: no cover available for audio", id)
+			}
+		}
+
+		// --- 4.4 Финальный статус ---
+		if err := storage.SetVideoStage(id, "Audio", 100); err != nil {
+			log.Println("SetVideoStage final error:", err)
+		}
+		if err := storage.SetVideoHLSFormat(id, "fmp4"); err != nil {
+			log.Println("SetVideoHLSFormat error:", err)
+		}
+		if err := storage.SetVideoReadyWithThumbnail(id, "/api/stream/"+id+"/thumb.jpg"); err != nil {
+			return err
+		}
+		// Удаляем исходный файл
+		_ = os.Remove(input)
+		return nil
+	}
+
+	// ============================================
+	// 5. ДАЛЕЕ – ВИДЕО (полный pipeline)
+	// ============================================
+
+	// 5.1 Получаем разрешение
 	width, height, err := getVideoResolution(input)
 	if err != nil {
 		storage.SetVideoError(id)
-		return fmt.Errorf("ffprobe failed: %w", err)
+		return fmt.Errorf("ffprobe resolution failed: %w", err)
+	}
+	if width <= 0 || height <= 0 {
+		storage.SetVideoError(id)
+		return fmt.Errorf("invalid video resolution: %dx%d", width, height)
 	}
 
-	log.Println("VIDEO:", width, "x", height)
+	// 5.2 Проверяем наличие аудио
+	hasAudio, err := hasAudioStream(input)
+	if err != nil {
+		storage.SetVideoError(id)
+		return fmt.Errorf("ffprobe audio detection failed: %w", err)
+	}
+	if ENVIROMENT == "dev" {
+		log.Printf("VIDEO: %d x %d", width, height)
+		log.Printf("HAS AUDIO: %v", hasAudio)
+	}
+	if !hasAudio {
+		storage.SetVideoError(id)
+		return fmt.Errorf("input video has no audio stream; separate audio HLS cannot be created")
+	}
 
-	// выбираем профиль кодирования
+	// 5.3 Выбираем encoder profile
 	profile, ok := ffmpegVideoArgs[MODE]
 	if !ok {
 		log.Println("Unknown MODE, fallback to cpu:", MODE)
 		profile = ffmpegVideoArgs["cpu"]
+	} else if ENVIROMENT == "dev" {
+		log.Println("PROFILE:", profile)
 	}
 
-	log.Println("PROFILE:", profile)
-
-	// выбираем качества
+	// 5.4 Выбираем качества
 	qualities := selectQualitiesByHeight(height, all)
-
-	// обработка всех качеств
-	for i, q := range qualities {
-
-		progress := 10 + int(float64(i+1)/float64(len(qualities))*80)
-		storage.SetVideoStage(id, q.ID, progress)
-
-		outDir := filepath.Join(dir, q.ID)
-		if err := os.MkdirAll(outDir, 0755); err != nil {
-			return err
-		}
-
-		args := []string{
-			"-y",
-			"-i", input,
-			"-vf", fmt.Sprintf("scale=-2:%d", q.Height),
-		}
-
-		args = append(args, profile...)
-
-		args = append(args,
-			"-c:a", "aac", // АУДИО перекодируем в AAC
-			"-b:a", "256k", // Битрейт аудио
-			"-ar", "44100", // Частота
-			"-ac", "2", // Стерео
-			"-hls_time", "4",
-			"-hls_playlist_type", "vod",
-			"-hls_segment_filename", filepath.Join(outDir, "seg%03d.ts"),
-			filepath.Join(outDir, "index.m3u8"),
-		)
-
-		if err := runFFmpeg(args); err != nil {
-			log.Println("GPU failed → fallback CPU:", q.ID)
-
-			fallback := []string{
-				"-y",
-				"-i", input,
-				"-vf", fmt.Sprintf("scale=-2:%d", q.Height),
-			}
-
-			fallback = append(fallback, ffmpegVideoArgs["cpu"]...)
-			fallback = append(fallback,
-				"-c:a", "aac",
-				"-b:a", "256k",
-				"-ar", "44100",
-				"-ac", "2",
-				"-pix_fmt", "yuv420p",
-				"-hls_time", "4",
-				"-hls_playlist_type", "vod",
-				"-hls_segment_filename", filepath.Join(outDir, "seg%03d.ts"),
-				filepath.Join(outDir, "index.m3u8"),
-			)
-
-			if err := runFFmpeg(fallback); err != nil {
-				storage.SetVideoError(id)
-				return fmt.Errorf("failed quality %s", q.ID)
-			}
-		}
-	}
-
-	// =======================
-	// 🎯 master playlist
-	// =======================
-	masterPath := filepath.Join(dir, "master.m3u8")
-
-	f, err := os.Create(masterPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	f.WriteString("#EXTM3U\n")
-
-	//for _, q := range qualities {
-	//	bw := q.Height * q.Height * 10
-	//	aspect := float64(width) / float64(height)
-	//	w := int(float64(q.Height) * aspect)
-	//
-	//	f.WriteString(fmt.Sprintf(
-	//		"#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d\n%s/index.m3u8\n",
-	//		bw,
-	//		w,
-	//		q.Height,
-	//		q.ID,
-	//	))
-	//}
-
-	for _, q := range qualities {
-		f.WriteString(fmt.Sprintf(
-			"#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=0x%d\n%s/index.m3u8\n",
-			q.Height, q.ID))
-	}
-
-	// =======================
-	// 🖼 thumbnail
-	// =======================
-	thumbPath := filepath.Join(dir, "thumb.jpg")
-
-	cmd := exec.Command(
-		FFMPATH,
-		"-y",
-		"-ss", thumbTime,
-		"-i", input,
-		"-frames:v", "1",
-		"-q:v", "2",
-		thumbPath,
-	)
-
-	if out, err := cmd.CombinedOutput(); err != nil {
-		log.Println("thumbnail error:", string(out))
-		storage.SetVideoError(id)
-		return fmt.Errorf("thumbnail failed")
-	}
-
-	// cleanup
-	defer os.Remove(input)
-
 	if len(qualities) == 0 {
 		storage.SetVideoError(id)
 		return fmt.Errorf("no qualities generated")
 	}
 
-	last := qualities[len(qualities)-1].ID
-	storage.SetVideoStage(id, last, 100)
+	// 5.5 Аудио-HLS
+	if err := storage.SetVideoStage(id, "Audio", 10); err != nil {
+		log.Println("SetVideoStage error:", err)
+	}
+	audioDir := filepath.Join(dir, "audio")
+	if err := os.MkdirAll(audioDir, 0755); err != nil {
+		storage.SetVideoError(id)
+		return fmt.Errorf("cannot create audio directory: %w", err)
+	}
+	audioHLSArgs := []string{
+		"-y", "-i", input,
+		"-map", "0:a:0",
+		"-c:a", "aac",
+		"-b:a", "160k",
+		"-ar", "44100",
+		"-ac", "2",
+		"-hls_time", "6",
+		"-hls_playlist_type", "vod",
+		"-hls_segment_type", "fmp4",
+		"-hls_fmp4_init_filename", "init.mp4",
+		"-hls_segment_filename", "seg%03d.m4s",
+		"index.m3u8",
+	}
+	if err := runFFmpeg(audioHLSArgs, audioDir); err != nil {
+		storage.SetVideoError(id)
+		return fmt.Errorf("audio HLS failed: %w", err)
+	}
 
+	// 5.6 Видео-качества
+	for i, q := range qualities {
+		progress := 10 + int(float64(i+1)/float64(len(qualities))*80)
+		if err := storage.SetVideoStage(id, q.ID, progress); err != nil {
+			log.Println("SetVideoStage error:", err)
+		}
+		outDir := filepath.Join(dir, q.ID)
+		if err := os.MkdirAll(outDir, 0755); err != nil {
+			storage.SetVideoError(id)
+			return err
+		}
+		hlsArgs := []string{
+			"-y",
+			"-i", input,
+			"-map", "0:v:0",
+			"-vf", fmt.Sprintf("scale=-2:%d", q.Height),
+		}
+		hlsArgs = append(hlsArgs, profile...)
+
+		bitrateByHeight := map[int]string{
+			4320: "25000k",
+			2160: "16000k",
+			1440: "10000k",
+			1080: "6000k",
+			720:  "3000k",
+			480:  "1800k",
+			360:  "1000k",
+			240:  "500k",
+			144:  "250k",
+		}
+		if bitrate, ok := bitrateByHeight[q.Height]; ok {
+			hlsArgs = append(hlsArgs,
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+				"-bufsize", bitrate,
+			)
+		}
+		hlsArgs = append(hlsArgs,
+			"-force_key_frames", "expr:gte(t,n_forced*6)",
+			"-an",
+			"-movflags", "+empty_moov+default_base_moof+frag_keyframe",
+			"-hls_time", "6",
+			"-hls_playlist_type", "vod",
+			"-hls_segment_type", "fmp4",
+			"-hls_fmp4_init_filename", "init.mp4",
+			"-hls_segment_filename", "seg%03d.m4s",
+			"index.m3u8",
+		)
+		if ENVIROMENT == "dev" {
+			log.Println("VIDEO HLS ARGS:", strings.Join(hlsArgs, " "))
+		}
+		if err := runFFmpeg(hlsArgs, outDir); err != nil {
+			storage.SetVideoError(id)
+			return fmt.Errorf("HLS conversion failed for quality %s: %w", q.ID, err)
+		}
+	}
+
+	// 5.7 Мастер-плейлист
+	masterPath := filepath.Join(dir, "master.m3u8")
+	f, err := os.Create(masterPath)
+	if err != nil {
+		storage.SetVideoError(id)
+		return err
+	}
+	defer f.Close()
+	if _, err := f.WriteString("#EXTM3U\n"); err != nil {
+		return err
+	}
+	if _, err := f.WriteString("#EXT-X-VERSION:7\n"); err != nil {
+		return err
+	}
+	// Аудио группа
+	audioMedia := `#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="AAC",DEFAULT=YES,AUTOSELECT=YES,URI="audio/index.m3u8"` + "\n"
+	if _, err := f.WriteString(audioMedia); err != nil {
+		return err
+	}
+	// Видео варианты
+	aspect := float64(width) / float64(height)
+	bitrateByHeight2 := map[int]int{
+		4320: 25000000,
+		2160: 16000000,
+		1440: 10000000,
+		1080: 6000000,
+		720:  3500000,
+		480:  1800000,
+		360:  1000000,
+		240:  500000,
+		144:  250000,
+	}
+	for _, q := range qualities {
+		videoWidth := int(float64(q.Height) * aspect)
+		if videoWidth%2 != 0 {
+			videoWidth--
+		}
+		bandwidth, ok := bitrateByHeight2[q.Height]
+		if !ok {
+			bandwidth = 1000000
+		}
+		line := fmt.Sprintf("#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%dx%d,AUDIO=\"audio\"\n%s/index.m3u8\n",
+			bandwidth, videoWidth, q.Height, q.ID)
+		if _, err := f.WriteString(line); err != nil {
+			return err
+		}
+	}
+
+	// 5.8 Тамбнейл
+	thumbPath := filepath.Join(dir, "thumb.jpg")
+	cmd := exec.Command(FFMPATH, "-y", "-ss", thumbTime, "-i", input,
+		"-frames:v", "1", "-q:v", "2", thumbPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		log.Println("thumbnail error:", string(out))
+		storage.SetVideoError(id)
+		return fmt.Errorf("thumbnail failed: %w", err)
+	}
+
+	// 5.9 Финальный stage
+	last := qualities[len(qualities)-1].ID
+	if err := storage.SetVideoStage(id, last, 100); err != nil {
+		log.Println("SetVideoStage final error:", err)
+	}
+	if err := storage.SetVideoHLSFormat(id, "fmp4"); err != nil {
+		log.Println("SetVideoHLSFormat error:", err)
+	}
 	if err := storage.SetVideoReadyWithThumbnail(id, "/api/stream/"+id+"/thumb.jpg"); err != nil {
 		return err
 	}
-
-	cover := filepath.Join(dir, "cover.jpg")
-	// --- удаляем временную cover.jpg если была создана ---
-	if cover != getDefaultCover() {
-		os.Remove(cover)
-	}
+	// 5.10 Удаляем исходник
+	_ = os.Remove(input)
 
 	return nil
 }
@@ -872,15 +1076,62 @@ func getDefaultCover() string {
 	return filepath.Join(STATICPATH, "def.jpg")
 }
 
-func runFFmpeg(args []string) error {
-	cmd := exec.Command(FFMPATH, args...)
+func runFFmpeg(args []string, dir string) error {
+	cmd := exec.Command(
+		FFMPATH,
+		args...,
+	)
+
+	if dir != "" {
+		cmd.Dir = dir
+	}
+
 	out, err := cmd.CombinedOutput()
 
 	if err != nil {
 		log.Println("FFMPEG FAILED")
-		log.Println("ARGS:", args)
+		log.Println("DIR:", dir)
+		log.Println("ARGS:", strings.Join(args, " "))
 		log.Println("OUTPUT:", string(out))
+
 		return fmt.Errorf("ffmpeg error: %w", err)
+	}
+
+	// ============================================
+	// Проверяем последний аргумент как output.
+	// Для HLS это index.m3u8.
+	// ============================================
+
+	if len(args) == 0 {
+		return nil
+	}
+
+	lastArg := args[len(args)-1]
+
+	if strings.HasPrefix(lastArg, "-") {
+		return nil
+	}
+
+	outputPath := lastArg
+
+	if dir != "" &&
+		!filepath.IsAbs(outputPath) {
+
+		outputPath = filepath.Join(
+			dir,
+			outputPath,
+		)
+	}
+
+	if _, err := os.Stat(outputPath); err != nil {
+
+		log.Println("FFMPEG FAILED: output file not created")
+
+		log.Println("EXPECTED OUTPUT:", outputPath)
+
+		log.Println("OUTPUT:", string(out))
+
+		return fmt.Errorf("output file not created: %s", outputPath)
 	}
 
 	return nil

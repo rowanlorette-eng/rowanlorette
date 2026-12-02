@@ -2,6 +2,7 @@ docs/
 # =========================
 # Generated / runtime data
 # =========================
+bundle.js.map
 node_modules/
 .DS_Store
 *.log
