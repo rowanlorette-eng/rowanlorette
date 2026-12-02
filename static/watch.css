@@ -312,12 +312,12 @@ video {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 50px;
+  bottom: 50px; /* ← НЕ МЕНЯТЬ: нижняя граница остаётся на месте */
   margin: 0 16px;
   appearance: none;
-  height: 6px;
+  height: 36px;
   border-radius: 999px;
-  background: transparent; /* ← ПРОЗРАЧНЫЙ */
+  background: transparent;
   opacity: 0;
   transform: translateY(20px);
   transition:
@@ -984,7 +984,7 @@ video {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 320px;
+  max-width: 3200px;
   vertical-align: middle;
   transition: color 0.2s ease;
 }
@@ -994,7 +994,7 @@ video {
 }
 
 /* На мобильных — скрываем, чтобы не мешало */
-@media (max-width: 900px) {
+@media (max-width: 500px) {
   .current-chapter {
     display: none;
   }

@@ -130,6 +130,8 @@ let savedVolume = localStorage.getItem("playerVolume");
 let lastVolume = savedVolume !== null ? Number(savedVolume) : 1;
 const AUTO_HIDE_MS = 3000;
 let hideTimer = null;
+let isProgressHovered = false; // мышь наведена на прогресс-бар
+let isProgressDragging = false; // идёт перетаскивание (мышь/палец)
 
 const nextVideoBtn = document.getElementById("nextVideoBtn");
 
@@ -563,10 +565,17 @@ function showControls() {
   }
 
   if (hideTimer) clearTimeout(hideTimer);
-  hideTimer = setTimeout(hideControls, AUTO_HIDE_MS);
+  hideTimer = null;
+  // Запускаем таймаут только если не взаимодействуем с прогресс-баром
+  if (!isProgressHovered && !isProgressDragging) {
+    hideTimer = setTimeout(hideControls, AUTO_HIDE_MS);
+  }
 }
 
 function hideControls() {
+  // Не скрываем панель, пока пользователь взаимодействует с прогресс-баром
+  if (isProgressHovered || isProgressDragging) return;
+
   controls.style.opacity = "0";
   controls.style.transform = "translateY(20px)";
   seek.style.opacity = "0";
@@ -583,6 +592,49 @@ function hideControls() {
     settingsMenu.style.pointerEvents = "none";
   }
 }
+
+// ============================================================
+// === ПАУЗА АВТОСКРЫТИЯ ПРИ ВЗАИМОДЕЙСТВИИ С ПРОГРЕСС-БАРОМ ===
+// ============================================================
+
+// Наведение мыши (десктоп): пока курсор на прогресс-баре — таймер стоит
+seek.addEventListener("pointerenter", (e) => {
+  if (e.pointerType !== "mouse") return;
+  isProgressHovered = true;
+  if (hideTimer) {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+});
+
+seek.addEventListener("pointerleave", (e) => {
+  if (e.pointerType !== "mouse") return;
+  isProgressHovered = false;
+  if (!isProgressDragging) showControls(); // перезапустит таймаут
+});
+
+// Перетаскивание (мышь или палец)
+seek.addEventListener("pointerdown", () => {
+  isProgressDragging = true;
+  if (hideTimer) {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+});
+
+// pointerup/cancel ловим на document,
+// чтобы отловить даже если палец/курсор ушёл с полосы
+document.addEventListener("pointerup", () => {
+  if (!isProgressDragging) return;
+  isProgressDragging = false;
+  if (!isProgressHovered) showControls();
+});
+
+document.addEventListener("pointercancel", () => {
+  if (!isProgressDragging) return;
+  isProgressDragging = false;
+  if (!isProgressHovered) showControls();
+});
 
 // --- PLAY/PAUSE (unchanged) ---
 const playPauseIcon = document.getElementById("playPauseIcon");
